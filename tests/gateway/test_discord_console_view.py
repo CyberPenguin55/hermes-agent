@@ -122,6 +122,25 @@ def test_handlers_can_be_injected_without_rewriting_view():
     assert action.handler is handler
 
 
+def test_new_thread_actions_preserve_discord_native_thread_semantics():
+    new_thread_actions = [
+        action
+        for layout in CONSOLE_LAYOUTS.values()
+        for action in layout.channel_actions
+        if action.action == "new-thread"
+    ]
+
+    assert len(new_thread_actions) == 3
+    assert all(action.command is None for action in new_thread_actions)
+    assert all(action.action == "new-thread" for action in new_thread_actions)
+
+    home_new = next(
+        action for action in CONSOLE_LAYOUTS["home"].channel_actions
+        if action.action == "new"
+    )
+    assert home_new.command == "/new"
+
+
 def test_mihoyo_branch_thread_is_disabled_and_has_no_execution_callback():
     layout_action = next(
         action for action in CONSOLE_LAYOUTS["mihoyo_wiki"].channel_actions
