@@ -222,8 +222,11 @@ async def test_find_console_message_requires_guild_bot_author_and_exact_prefix()
     class Channel:
         guild = SimpleNamespace(id=7)
 
+        async def pins(self):
+            return []
+
         def history(self, *, limit):
-            assert limit == 50
+            assert limit == 1000
 
             async def iterate():
                 for candidate in candidates:
@@ -244,6 +247,79 @@ async def test_find_console_message_requires_guild_bot_author_and_exact_prefix()
         await adapter.find_console_message("wrong", "8", "console:home:")
 
 
+@pytest.mark.asyncio
+async def test_find_console_message_searches_pins_before_bounded_history():
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="fake"))
+
+    def message(message_id, author_id, custom_id):
+        return SimpleNamespace(
+            id=message_id,
+            author=SimpleNamespace(id=author_id),
+            components=[SimpleNamespace(custom_id=custom_id, children=[])],
+        )
+
+    pinned = message(101, 42, "console:home:open")
+
+    class Channel:
+        guild = SimpleNamespace(id=7)
+
+        async def pins(self):
+            return [
+                message(99, 999, "console:home:open"),
+                message(100, 42, "other:console:home:open"),
+                pinned,
+            ]
+
+        def history(self, *, limit):
+            raise AssertionError("history must not be fetched after a pinned match")
+
+    adapter._client = SimpleNamespace(
+        user=SimpleNamespace(id=42),
+        get_channel=lambda channel_id: Channel(),
+        fetch_channel=AsyncMock(),
+    )
+
+    assert await adapter.find_console_message("7", "8", "console:home:") is pinned
+
+
+@pytest.mark.asyncio
+async def test_find_console_message_scans_beyond_fifty_with_safety_limit():
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="fake"))
+    target = SimpleNamespace(
+        id=75,
+        author=SimpleNamespace(id=42),
+        components=[SimpleNamespace(custom_id="console:home:open", children=[])],
+    )
+
+    class Channel:
+        guild = SimpleNamespace(id=7)
+
+        async def pins(self):
+            return []
+
+        def history(self, *, limit):
+            assert limit == 1000
+
+            async def iterate():
+                for index in range(74):
+                    yield SimpleNamespace(
+                        id=index,
+                        author=SimpleNamespace(id=42),
+                        components=[],
+                    )
+                yield target
+
+            return iterate()
+
+    adapter._client = SimpleNamespace(
+        user=SimpleNamespace(id=42),
+        get_channel=lambda channel_id: Channel(),
+        fetch_channel=AsyncMock(),
+    )
+
+    assert await adapter.find_console_message("7", "8", "console:home:") is target
+
+
 def test_console_capability_is_narrow_api_boundary_without_adapter_bound_methods():
     adapter = DiscordAdapter(PlatformConfig(enabled=True, token="fake"))
     capability = adapter.discord_console_capability()
@@ -254,6 +330,7 @@ def test_console_capability_is_narrow_api_boundary_without_adapter_bound_methods
     }
 
     assert {name for name in dir(capability) if not name.startswith("_")} == expected
+    assert not hasattr(capability, "_adapter")
     for name in expected - {"bot_user_id"}:
         method = getattr(capability, name)
         assert getattr(method, "__self__", None) is not adapter

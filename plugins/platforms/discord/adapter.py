@@ -731,41 +731,43 @@ def _read_dm_role_auth_guild() -> Optional[int]:
 class _DiscordConsoleCapability:
     """Narrow Discord console API boundary for in-process plugins."""
 
+    __slots__ = ("__adapter",)
+
     def __init__(self, adapter: Any) -> None:
-        self._adapter = adapter
+        self.__adapter = adapter
 
     @property
     def bot_user_id(self) -> str:
-        return self._adapter.bot_user_id
+        return self.__adapter.bot_user_id
 
     async def fetch_message(self, guild_id, channel_id, message_id):
-        return await self._adapter.fetch_console_message(guild_id, channel_id, message_id)
+        return await self.__adapter.fetch_console_message(guild_id, channel_id, message_id)
 
     async def find_console_message(self, guild_id, channel_id, custom_id_prefix):
-        return await self._adapter.find_console_message(guild_id, channel_id, custom_id_prefix)
+        return await self.__adapter.find_console_message(guild_id, channel_id, custom_id_prefix)
 
     async def edit_message(self, message, payload):
-        return await self._adapter.edit_console_message(message, payload)
+        return await self.__adapter.edit_console_message(message, payload)
 
     async def create_message(self, guild_id, channel_id, payload):
-        return await self._adapter.create_console_message(guild_id, channel_id, payload)
+        return await self.__adapter.create_console_message(guild_id, channel_id, payload)
 
     async def pin_message(self, message):
-        return await self._adapter.pin_console_message(message)
+        return await self.__adapter.pin_console_message(message)
 
     def register_persistent_view(self, view_factory, *, message_id, custom_id_prefix):
-        return self._adapter.register_persistent_view(
+        return self.__adapter.register_persistent_view(
             view_factory, message_id=message_id, custom_id_prefix=custom_id_prefix
         )
 
     def unregister_persistent_view(self, registration):
-        return self._adapter.unregister_persistent_view(registration)
+        return self.__adapter.unregister_persistent_view(registration)
 
     async def action_handler(self, interaction, console_type, action):
         from importlib import import_module
 
         router = import_module("plugins.discord-console.actions").ConsoleActionRouter(
-            self._adapter
+            self.__adapter
         )
         await router(interaction, console_type, action)
 
@@ -1489,10 +1491,27 @@ class DiscordAdapter(BasePlatformAdapter):
                     yield custom_id
                 yield from custom_ids(getattr(component, "children", ()))
 
-        async for message in channel.history(limit=50):
+        def matches(message):
             if str(getattr(getattr(message, "author", None), "id", "")) != bot_id:
-                continue
-            if any(value.startswith(custom_id_prefix) for value in custom_ids(message.components)):
+                return False
+            return any(
+                value.startswith(custom_id_prefix)
+                for value in custom_ids(getattr(message, "components", ()))
+            )
+
+        # Managed console messages are pinned after creation, making Discord's
+        # bounded pins endpoint the cheapest and most durable recovery path.
+        try:
+            for message in await channel.pins():
+                if matches(message):
+                    return message
+        except Exception:
+            logger.debug("[%s] Failed to inspect channel pins", self.name, exc_info=True)
+
+        # A pin can be removed manually. discord.py paginates this iterator
+        # until channel exhaustion or the explicit safety cap.
+        async for message in channel.history(limit=1000):
+            if matches(message):
                 return message
         return None
 

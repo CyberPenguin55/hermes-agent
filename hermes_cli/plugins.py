@@ -1159,6 +1159,7 @@ class PluginManager:
         self._slack_action_handlers: List[tuple] = []
         self._disposers: List[tuple[Callable, str]] = []
         self._closed = False
+        self._lifecycle_generation = 0
 
     # -----------------------------------------------------------------------
     # Public
@@ -1210,12 +1211,22 @@ class PluginManager:
             self._discovered = False
             raise
 
-    def start_lifecycle(self) -> None:
-        """Arm one new host lifecycle while retaining plugin registrations."""
+    def start_lifecycle(self) -> int:
+        """Arm and return a monotonically increasing host lifecycle token."""
+        self._lifecycle_generation += 1
         self._closed = False
+        return self._lifecycle_generation
 
-    async def close(self) -> None:
-        """Run every registered plugin disposer once per armed lifecycle."""
+    async def close(self, token: Optional[int] = None) -> None:
+        """Run disposers once for the current lifecycle.
+
+        Tokenless calls retain the historical direct-call behavior. Hosts
+        which can overlap generations must pass the token returned by
+        :meth:`start_lifecycle`, so stale hosts cannot tear down the current
+        host's plugin registrations.
+        """
+        if token is not None and token != self._lifecycle_generation:
+            return
         if self._closed:
             return
         self._closed = True

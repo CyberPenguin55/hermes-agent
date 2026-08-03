@@ -2480,6 +2480,7 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
     _session_model_overrides: Dict[str, Dict[str, str]] = {}
     _session_reasoning_overrides: Dict[str, Dict[str, Any]] = {}
     _startup_restore_in_progress: bool = False
+    _plugin_lifecycle_token: Optional[int] = None
 
     def __init__(self, config: Optional[GatewayConfig] = None):
         global _gateway_runner_ref
@@ -5249,9 +5250,14 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
         logger.info("Starting Hermes Gateway...")
         try:
             from hermes_cli.plugins import get_plugin_manager
-            get_plugin_manager().start_lifecycle()
+            manager = get_plugin_manager()
+            self._plugin_lifecycle_token = manager.start_lifecycle()
+            # A previous in-process gateway generation may have disposed
+            # runtime registrations. Re-register for this generation rather
+            # than relying on the process-global discovery cache.
+            manager.discover_and_load(force=True)
         except Exception:
-            logger.warning("Failed to arm plugin lifecycle", exc_info=True)
+            logger.warning("Failed to arm and discover plugin lifecycle", exc_info=True)
         try:
             self._gateway_loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -6691,7 +6697,9 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
 
             try:
                 from hermes_cli.plugins import get_plugin_manager
-                await get_plugin_manager().close()
+                await get_plugin_manager().close(
+                    getattr(self, "_plugin_lifecycle_token", None)
+                )
             except Exception:
                 logger.warning("Plugin shutdown failed", exc_info=True)
 

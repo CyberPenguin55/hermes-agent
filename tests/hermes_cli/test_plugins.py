@@ -158,14 +158,43 @@ class TestPluginDiscovery:
         calls = []
         mgr._disposers = [(lambda: calls.append("dispose"), "plugin")]
 
-        mgr.start_lifecycle()
-        await mgr.close()
-        await mgr.close()
+        first = mgr.start_lifecycle()
+        await mgr.close(first)
+        await mgr.close(first)
+        second = mgr.start_lifecycle()
+        await mgr.close(second)
+        await mgr.close(second)
+
+        assert calls == ["dispose", "dispose"]
+        assert second > first
+
+    @pytest.mark.asyncio
+    async def test_stale_overlapping_lifecycle_close_does_not_dispose_current(self):
+        mgr = PluginManager()
+        calls = []
+        mgr._disposers = [(lambda: calls.append("dispose"), "plugin")]
+
+        stale = mgr.start_lifecycle()
+        current = mgr.start_lifecycle()
+
+        await mgr.close(stale)
+        assert calls == []
+        await mgr.close(current)
+        await mgr.close(current)
+
+        assert calls == ["dispose"]
+
+    @pytest.mark.asyncio
+    async def test_tokenless_close_preserves_direct_call_compatibility(self):
+        mgr = PluginManager()
+        calls = []
+        mgr._disposers = [(lambda: calls.append("dispose"), "plugin")]
+
         mgr.start_lifecycle()
         await mgr.close()
         await mgr.close()
 
-        assert calls == ["dispose", "dispose"]
+        assert calls == ["dispose"]
 
     def test_plugin_can_register_and_invoke_middleware(self, tmp_path, monkeypatch):
         plugins_dir = tmp_path / "hermes_test" / "plugins"
