@@ -721,6 +721,7 @@ async def test_auto_thread_creates_thread_and_redirects(adapter, monkeypatch):
     """When DISCORD_AUTO_THREAD=true, a new thread is created and the event routes there."""
     monkeypatch.setenv("DISCORD_AUTO_THREAD", "true")
     monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "false")
+    monkeypatch.delenv("DISCORD_ALLOWED_CHANNELS", raising=False)
 
     thread = SimpleNamespace(id=999, name="Hello")
     adapter._auto_create_thread = AsyncMock(return_value=thread)
@@ -749,6 +750,7 @@ async def test_auto_thread_enabled_by_default_slash_commands(adapter, monkeypatc
     """Without DISCORD_AUTO_THREAD env var, auto-threading is enabled (default: true)."""
     monkeypatch.delenv("DISCORD_AUTO_THREAD", raising=False)
     monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "false")
+    monkeypatch.delenv("DISCORD_ALLOWED_CHANNELS", raising=False)
 
     fake_thread = _FakeThreadChannel(channel_id=999, name="auto-thread")
     adapter._auto_create_thread = AsyncMock(return_value=fake_thread)
@@ -775,6 +777,7 @@ async def test_auto_thread_can_be_disabled(adapter, monkeypatch):
     """Setting DISCORD_AUTO_THREAD=false keeps messages in the channel."""
     monkeypatch.setenv("DISCORD_AUTO_THREAD", "false")
     monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "false")
+    monkeypatch.delenv("DISCORD_ALLOWED_CHANNELS", raising=False)
 
     adapter._auto_create_thread = AsyncMock()
 
