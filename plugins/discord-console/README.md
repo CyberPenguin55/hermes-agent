@@ -36,7 +36,12 @@ live Discord pin state (`pin=pinned|pending`). A failed pin leaves the created
 message tracked, returns a non-healthy result, and is retried against that same
 owned message by the next confirmed `install` (after its edit) or `repair`;
 these retries never duplicate the message. Wrong-author and fetch-failed
-messages are never pinned. Wrong-author messages always fail closed.
+messages are never pinned. Wrong-author messages always fail closed. If any
+tracked entry belongs to a guild other than the guild requesting `status`, the
+entire status request instead returns only a generic `guild-mismatch`: it
+performs no Discord fetches and discloses no persisted channel or message IDs.
+Normal per-console status behavior is unchanged when all tracked entries belong
+to the requesting guild.
 
 State is stored atomically at
 `$HERMES_HOME/gateway/discord_console_state.json` (normally
@@ -47,7 +52,11 @@ successful/unchanged owned messages get persistent-view registrations. Startup
 never pins because no explicit confirmation was given; an owned unpinned
 message is registered but reported as `pin-pending`, rather than fully healthy.
 Missing, foreign-authored, fetch-failed, edit-failed, or registration-failed
-entries are isolated and never created at startup.
+entries are isolated and never created at startup. The four consoles are one
+guild-scoped set: incomplete state fails startup globally with
+`incomplete-state`, and a complete set containing mixed guild IDs fails
+globally with `guild-mismatch`. Both cases perform no fetch, edit, or
+persistent-view registration.
 
 The service receives a narrow Discord capability (`fetch`, `find`, `edit`,
 `create`, `pin`, persistent-view register/unregister, and bot identity). Before

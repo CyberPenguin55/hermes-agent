@@ -387,6 +387,10 @@ class ConsoleService:
 
     async def status(self, guild_id: str) -> CommandResult:
         states = self.manager.load_state()
+        if any(state.guild_id != str(guild_id) for state in states.values()):
+            # Status is a read boundary too: do not probe or disclose persisted
+            # Discord identities when any part of the console set is foreign.
+            return CommandResult("status unavailable: guild-mismatch", ok=False)
         channels = {key: state.channel_id for key, state in states.items()}
         lines = []
         for console_type in CONSOLE_LAYOUTS:
@@ -422,6 +426,8 @@ class ConsoleService:
         results: dict[str, UpsertResult] = {}
         if set(channels) != set(CONSOLE_LAYOUTS):
             return {key: UpsertResult("stale", "incomplete-state") for key in CONSOLE_LAYOUTS}
+        if len({state.guild_id for state in states.values()}) != 1:
+            return {key: UpsertResult("stale", "guild-mismatch") for key in CONSOLE_LAYOUTS}
         async def render(console_type: str, layout: ConsoleLayout) -> RenderedConsole:
             return self._render(console_type, channels, states[console_type].guild_id)
 

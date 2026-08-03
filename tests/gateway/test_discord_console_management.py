@@ -46,6 +46,7 @@ class FakeDiscordConsole:
         self.fail_pin = set()
         self.fail_register = set()
         self.fail_find = set()
+        self.fetch_calls = []
 
     @staticmethod
     def _custom_ids(payload):
@@ -66,6 +67,7 @@ class FakeDiscordConsole:
         return None
 
     async def fetch_message(self, guild_id, channel_id, message_id):
+        self.fetch_calls.append((str(guild_id), str(channel_id), str(message_id)))
         key = (str(channel_id), str(message_id))
         if key in self.fail_fetch:
             raise RuntimeError("fetch failed")
@@ -376,6 +378,57 @@ async def test_mutations_fail_closed_globally_on_any_cross_guild_state(service, 
     result = await svc.execute(raw + f" confirm={plan.token}", guild_id="7", current_channel_id="10")
     assert not result.ok and "guild-mismatch" in result.text
     assert not fake.created and not fake.edited and not fake.pinned
+
+
+@pytest.mark.asyncio
+async def test_status_fails_closed_globally_on_any_cross_guild_state_without_disclosure(service):
+    svc, fake = service
+    plan = await svc.execute("install " + args(), guild_id="7", current_channel_id="10")
+    await svc.execute("install " + args(plan.token), guild_id="7", current_channel_id="10")
+    states = svc.manager.load_state()
+    foreign = states["home"]
+    states["home"] = ConsoleState(
+        "8", foreign.channel_id, foreign.message_id, foreign.schema_version,
+        foreign.layout_hash, foreign.console_type,
+    )
+    svc.manager.write_state(states)
+    fake.fetch_calls.clear()
+
+    result = await svc.execute("status", guild_id="7", current_channel_id="10")
+
+    assert not result.ok
+    assert result.text == "status unavailable: guild-mismatch"
+    assert not fake.fetch_calls
+    for state in states.values():
+        assert state.channel_id not in result.text
+        assert state.message_id not in result.text
+
+
+@pytest.mark.asyncio
+async def test_restore_fails_closed_globally_on_mixed_guild_state(service):
+    svc, fake = service
+    plan = await svc.execute("install " + args(), guild_id="7", current_channel_id="10")
+    await svc.execute("install " + args(plan.token), guild_id="7", current_channel_id="10")
+    states = svc.manager.load_state()
+    foreign = states["home"]
+    states["home"] = ConsoleState(
+        "8", foreign.channel_id, foreign.message_id, foreign.schema_version,
+        foreign.layout_hash, foreign.console_type,
+    )
+    svc.manager.write_state(states)
+    fake.fetch_calls.clear()
+    fake.edited.clear()
+    fake.views.clear()
+
+    results = await svc.restore()
+
+    assert results == {
+        key: manager_mod.UpsertResult("stale", "guild-mismatch")
+        for key in TARGETS
+    }
+    assert not fake.fetch_calls
+    assert not fake.edited
+    assert not fake.views
 
 
 @pytest.mark.asyncio
