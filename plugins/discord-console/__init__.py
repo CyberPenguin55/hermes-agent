@@ -10,17 +10,29 @@ from .layouts import (
     MoreMenu,
     NavLink,
 )
+from .manager import (
+    ConsoleManager,
+    ConsoleState,
+    STATE_SCHEMA_VERSION,
+    UpsertResult,
+    layout_hash,
+)
 
 __all__ = [
     "ActionDef",
     "ActionHandler",
     "CONSOLE_LAYOUTS",
     "ConsoleLayout",
+    "ConsoleManager",
+    "ConsoleState",
     "ConsoleView",
     "MORE_CATEGORIES",
     "MoreCategory",
     "MoreMenu",
     "NavLink",
+    "STATE_SCHEMA_VERSION",
+    "UpsertResult",
+    "layout_hash",
 ]
 
 
