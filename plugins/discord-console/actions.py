@@ -77,7 +77,7 @@ class ConsoleCommandModal(discord.ui.Modal):
                 "Please enter a non-empty prompt.", ephemeral=True,
             )
             return
-        await self.adapter.dispatch_console_command(
+        await self.adapter.dispatch_console_component_command(
             interaction, f"{self.command} {value}",
         )
 
@@ -145,7 +145,7 @@ class ConsoleConfirmView(discord.ui.View):
         if not await self._authorize_invoker(interaction):
             return
         self._finish()
-        await self.adapter.dispatch_console_command(interaction, self.command)
+        await self.adapter.dispatch_console_component_command(interaction, self.command)
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
     async def cancel(
@@ -230,6 +230,6 @@ class ConsoleActionRouter:
 
         command = allowed_actions[action].command
         if command is not None:
-            await self.adapter.dispatch_console_command(interaction, command)
+            await self.adapter.dispatch_console_component_command(interaction, command)
             return
         await _safe_ephemeral_ack(interaction, "Unknown console action.")

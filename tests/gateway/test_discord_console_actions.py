@@ -95,14 +95,54 @@ asyncio.run(run())
 ''')
 
 
-def test_adapter_dispatch_reuses_simple_slash_event_and_model_picker_path():
+def test_component_dispatch_builds_slash_event_without_touching_console_message():
     _probe('''
 async def run():
     adapter = object.__new__(DiscordAdapter)
-    adapter._run_simple_slash = AsyncMock(return_value=True)
-    i = interaction()
-    assert await adapter.dispatch_console_command(i, "/model") is True
-    adapter._run_simple_slash.assert_awaited_once_with(i, "/model")
+    adapter._check_slash_authorization = AsyncMock(return_value=True)
+    event = object()
+    adapter._build_slash_event = MagicMock(return_value=event)
+    adapter.handle_message = AsyncMock()
+    for command in ("/model", "/status", "/stop"):
+        i = interaction()
+        i.delete_original_response = AsyncMock()
+        i.edit_original_response = AsyncMock()
+        i.message = SimpleNamespace(edit=AsyncMock(), delete=AsyncMock())
+        assert await adapter.dispatch_console_component_command(i, command) is True
+        assert i.response.deferred == [{"ephemeral": True, "thinking": True}]
+        i.delete_original_response.assert_not_awaited()
+        i.edit_original_response.assert_not_awaited()
+        i.message.edit.assert_not_awaited()
+        i.message.delete.assert_not_awaited()
+    assert [call.args[1] for call in adapter._build_slash_event.call_args_list] == [
+        "/model", "/status", "/stop"
+    ]
+    assert adapter.handle_message.await_count == 3
+asyncio.run(run())
+''')
+
+
+def test_modal_and_confirm_submit_use_component_safe_dispatch_path():
+    _probe('''
+async def run():
+    adapter = Adapter()
+    adapter.dispatch_console_component_command = AsyncMock(return_value=True)
+    router = ConsoleActionRouter(adapter)
+
+    opened = interaction()
+    await router(opened, "home", "background")
+    modal = opened.response.modals[0]
+    modal.prompt._value = "keep picker semantics"
+    await modal.on_submit(interaction())
+
+    opened = interaction()
+    await router(opened, "home", "new")
+    await opened.response.sent[0][1]["view"].confirm.callback(interaction())
+
+    assert [call.args[1] for call in adapter.dispatch_console_component_command.await_args_list] == [
+        "/background keep picker semantics", "/new"
+    ]
+    assert adapter.dispatched == []
 asyncio.run(run())
 ''')
 

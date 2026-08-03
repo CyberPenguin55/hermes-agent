@@ -9,7 +9,7 @@ PREAMBLE = r'''
 import asyncio
 import importlib
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 import discord
 
 actions = importlib.import_module("plugins.discord-console.actions")
@@ -46,6 +46,8 @@ class Adapter:
     async def dispatch_console_command(self, interaction, command):
         if not await self.check_console_authorization(interaction, command): return False
         self.dispatched.append((interaction, command)); return True
+    async def dispatch_console_component_command(self, interaction, command):
+        return await self.dispatch_console_command(interaction, command)
     async def open_thread(self, interaction, name, message="", auto_archive_duration=1440):
         if not await self.check_console_authorization(interaction, "/thread"): return False
         self.threads.append((interaction, name, message, auto_archive_duration)); return True

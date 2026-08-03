@@ -176,6 +176,8 @@ async def test_install_pin_failure_is_pending_and_confirmed_install_retries_with
     plan = await svc.execute("install " + args(), guild_id="7", current_channel_id="10")
     first = await svc.execute("install " + args(plan.token), guild_id="7", current_channel_id="10")
     assert not first.ok
+    assert "home: created/failed-pin (tracked for safe retry)" in first.text
+    assert "home: created+pinned" not in first.text
     assert set(svc.manager.load_state()) == set(TARGETS)
     created = len(fake.created)
 

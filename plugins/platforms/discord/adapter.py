@@ -3683,8 +3683,27 @@ class DiscordAdapter(BasePlatformAdapter):
     async def dispatch_console_command(
         self, interaction: discord.Interaction, command_text: str,
     ) -> bool:
-        """Dispatch through the slash event path, preserving picker/session semantics."""
-        return await self._run_simple_slash(interaction, command_text)
+        """Backward-compatible alias for component-safe console dispatch."""
+        return await self.dispatch_console_component_command(interaction, command_text)
+
+    async def dispatch_console_component_command(
+        self, interaction: discord.Interaction, command_text: str,
+    ) -> bool:
+        """Dispatch a console component without mutating its source message.
+
+        A component interaction's ``original_response`` is the persistent
+        console message.  Unlike native slash commands, it must never use the
+        cleanup performed by :meth:`_run_simple_slash`; doing so can delete or
+        edit that source.  The event remains a slash-shaped Gateway event, so
+        command/session behavior (including the ``/model`` picker) is exactly
+        the same as native slash dispatch.
+        """
+        if not await self._check_slash_authorization(interaction, command_text):
+            return False
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        event = self._build_slash_event(interaction, command_text)
+        await self.handle_message(event)
+        return True
 
     async def open_thread(
         self,
