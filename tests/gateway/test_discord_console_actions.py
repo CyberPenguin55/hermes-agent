@@ -99,10 +99,25 @@ def test_adapter_dispatch_reuses_simple_slash_event_and_model_picker_path():
     _probe('''
 async def run():
     adapter = object.__new__(DiscordAdapter)
-    adapter._run_simple_slash = AsyncMock()
+    adapter._run_simple_slash = AsyncMock(return_value=True)
     i = interaction()
     assert await adapter.dispatch_console_command(i, "/model") is True
     adapter._run_simple_slash.assert_awaited_once_with(i, "/model")
+asyncio.run(run())
+''')
+
+
+def test_adapter_dispatch_reports_real_slash_authorization_rejection():
+    _probe('''
+async def run():
+    adapter = object.__new__(DiscordAdapter)
+    adapter._check_slash_authorization = AsyncMock(return_value=False)
+    adapter.handle_message = AsyncMock()
+    i = interaction()
+    assert await adapter.dispatch_console_command(i, "/model") is False
+    adapter._check_slash_authorization.assert_awaited_once_with(i, "/model")
+    adapter.handle_message.assert_not_awaited()
+    assert i.response.deferred == []
 asyncio.run(run())
 ''')
 

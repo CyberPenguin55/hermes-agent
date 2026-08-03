@@ -3458,7 +3458,7 @@ class DiscordAdapter(BasePlatformAdapter):
         interaction: discord.Interaction,
         command_text: str,
         followup_msg: str | None = None,
-    ) -> None:
+    ) -> bool:
         """Common handler for simple slash commands that dispatch a command string.
 
         Defers the interaction (shows "thinking..."), dispatches the command,
@@ -3487,7 +3487,7 @@ class DiscordAdapter(BasePlatformAdapter):
         # Auth gate — must run before defer() so an ephemeral rejection can
         # be delivered on the still-unresponded interaction.
         if not await self._check_slash_authorization(interaction, command_text):
-            return
+            return False
 
         await interaction.response.defer(ephemeral=True)
         event = self._build_slash_event(interaction, command_text)
@@ -3499,6 +3499,7 @@ class DiscordAdapter(BasePlatformAdapter):
                 await interaction.delete_original_response()
         except Exception as e:
             logger.debug("Discord interaction cleanup failed: %s", e)
+        return True
 
     async def check_console_authorization(
         self, interaction: discord.Interaction, command_text: str,
@@ -3510,8 +3511,7 @@ class DiscordAdapter(BasePlatformAdapter):
         self, interaction: discord.Interaction, command_text: str,
     ) -> bool:
         """Dispatch through the slash event path, preserving picker/session semantics."""
-        await self._run_simple_slash(interaction, command_text)
-        return True
+        return await self._run_simple_slash(interaction, command_text)
 
     async def open_thread(
         self,

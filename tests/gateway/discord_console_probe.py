@@ -50,6 +50,6 @@ def interaction(user_id=7):
 def probe(source: str) -> None:
     result = subprocess.run(
         [sys.executable, "-c", PREAMBLE + "\n" + textwrap.dedent(source)],
-        capture_output=True, text=True, check=False,
+        capture_output=True, text=True, check=False, timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr

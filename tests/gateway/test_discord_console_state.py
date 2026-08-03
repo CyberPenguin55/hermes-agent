@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -19,6 +20,12 @@ layout_hash = manager_module.layout_hash
 render_hash = manager_module.render_hash
 layouts_module = importlib.import_module("plugins.discord-console.layouts")
 CONSOLE_LAYOUTS = layouts_module.CONSOLE_LAYOUTS
+
+
+def test_static_console_modules_do_not_import_real_discord_actions():
+    """Gateway fallback imports must not require discord.ui.Modal."""
+
+    assert "plugins.discord-console.actions" not in sys.modules
 
 
 def _entry(console_type: str = "home", *, layout_digest: str = "old") -> ConsoleState:
