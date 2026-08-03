@@ -243,23 +243,39 @@ class _EngineCollector:
             pass
 
         try:
-            from hermes_cli.plugins import get_plugin_manager
+            from hermes_cli.plugins import (
+                PluginContext,
+                PluginManifest,
+                get_plugin_manager,
+            )
+
             manager = get_plugin_manager()
             if clean in manager._plugin_commands:
-                # Don't clobber a regular plugin's command — same conflict
-                # policy the plugin system uses for plugin-vs-plugin collisions.
+                # Don't clobber a regular plugin's command — PluginContext's
+                # assignment policy permits replacement, while context engines
+                # have historically rejected all plugin-command collisions.
                 logger.warning(
                     "Context engine '%s' tried to register command '/%s' which "
                     "is already registered by a plugin. Skipping.",
                     self._engine_name, clean,
                 )
                 return
-            manager._plugin_commands[clean] = {
-                "handler": handler,
-                "description": description or "Context engine command",
-                "plugin": f"context-engine:{self._engine_name}",
-                "args_hint": (args_hint or "").strip(),
-            }
+
+            plugin_name = f"context-engine:{self._engine_name}"
+            context = PluginContext(
+                PluginManifest(name=plugin_name),
+                manager,
+            )
+            context.register_command(
+                clean,
+                handler,
+                description=description or "Context engine command",
+                args_hint=args_hint,
+            )
+
+            entry = manager._plugin_commands.get(clean)
+            if entry is None or entry.get("plugin") != plugin_name:
+                return
             self._registered_commands.append(clean)
             logger.debug(
                 "Context engine '%s' registered command: /%s",

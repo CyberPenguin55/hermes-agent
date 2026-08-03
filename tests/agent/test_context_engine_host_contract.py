@@ -26,8 +26,10 @@ engine plugins (e.g. hermes-lcm) rely on:
 
 from __future__ import annotations
 
+import logging
 from unittest.mock import MagicMock
 
+import pytest
 
 from run_agent import AIAgent
 
@@ -287,3 +289,56 @@ def test_engine_collector_rejects_builtin_command_conflicts():
     # Must NOT have overwritten / registered against built-in /help.
     assert "help" not in manager._plugin_commands or \
            manager._plugin_commands["help"].get("plugin") != "context-engine:my-lcm"
+
+
+@pytest.mark.parametrize(
+    "handler",
+    [
+        pytest.param(lambda: "zero", id="zero-parameters"),
+        pytest.param(lambda raw_args, context, extra: "three", id="three-parameters"),
+        pytest.param(lambda *args: "varargs", id="varargs"),
+    ],
+)
+def test_engine_collector_rejects_invalid_command_handler_signatures(handler, caplog):
+    """Context-engine commands share the normal plugin signature contract."""
+    from hermes_cli.plugins import get_plugin_manager
+    from plugins.context_engine import _EngineCollector
+
+    manager = get_plugin_manager()
+    command = "my-lcm-invalid-signature"
+    manager._plugin_commands.pop(command, None)
+    collector = _EngineCollector(engine_name="my-lcm")
+
+    with caplog.at_level(logging.WARNING):
+        collector.register_command(command, handler)
+
+    assert command not in manager._plugin_commands
+    assert command not in collector._registered_commands
+    assert "must accept exactly one or two positional parameters" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "handler",
+    [
+        pytest.param(lambda raw_args: "one", id="one-parameter"),
+        pytest.param(lambda raw_args, context: "two", id="two-parameters"),
+    ],
+)
+def test_engine_collector_accepts_valid_command_handler_signatures(handler):
+    """Both supported context-engine command handler forms still register."""
+    from hermes_cli.plugins import get_plugin_manager
+    from plugins.context_engine import _EngineCollector
+
+    manager = get_plugin_manager()
+    command = "my-lcm-valid-signature"
+    manager._plugin_commands.pop(command, None)
+    collector = _EngineCollector(engine_name="my-lcm")
+
+    try:
+        collector.register_command(command, handler)
+
+        assert manager._plugin_commands[command]["handler"] is handler
+        assert manager._plugin_commands[command]["plugin"] == "context-engine:my-lcm"
+        assert collector._registered_commands == [command]
+    finally:
+        manager._plugin_commands.pop(command, None)
