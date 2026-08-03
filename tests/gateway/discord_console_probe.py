@@ -19,12 +19,21 @@ NewThreadModal = actions.NewThreadModal
 DiscordAdapter = importlib.import_module("plugins.platforms.discord.adapter").DiscordAdapter
 
 class Response:
-    def __init__(self):
+    def __init__(self, done=False):
         self.sent, self.modals, self.edits, self.deferred = [], [], [], []
-    async def send_message(self, content=None, **kwargs): self.sent.append((content, kwargs))
-    async def send_modal(self, modal): self.modals.append(modal)
-    async def edit_message(self, **kwargs): self.edits.append(kwargs)
-    async def defer(self, **kwargs): self.deferred.append(kwargs)
+        self.done = done
+    def is_done(self): return self.done
+    def _respond(self):
+        if self.done: raise discord.InteractionResponded(SimpleNamespace())
+        self.done = True
+    async def send_message(self, content=None, **kwargs): self._respond(); self.sent.append((content, kwargs))
+    async def send_modal(self, modal): self._respond(); self.modals.append(modal)
+    async def edit_message(self, **kwargs): self._respond(); self.edits.append(kwargs)
+    async def defer(self, **kwargs): self._respond(); self.deferred.append(kwargs)
+
+class Followup:
+    def __init__(self): self.sent = []
+    async def send(self, content=None, **kwargs): self.sent.append((content, kwargs))
 
 class Adapter:
     def __init__(self, allowed=True):
@@ -41,9 +50,11 @@ class Adapter:
         if not await self.check_console_authorization(interaction, "/thread"): return False
         self.threads.append((interaction, name, message, auto_archive_duration)); return True
 
-def interaction(user_id=7):
-    return SimpleNamespace(response=Response(), user=SimpleNamespace(id=user_id, display_name="Penguin"),
-                           channel=SimpleNamespace(id=123), channel_id=123)
+def interaction(user_id=7, response_done=False, with_followup=True):
+    value = SimpleNamespace(response=Response(response_done), user=SimpleNamespace(id=user_id, display_name="Penguin"),
+                            channel=SimpleNamespace(id=123), channel_id=123)
+    if with_followup: value.followup = Followup()
+    return value
 '''
 
 

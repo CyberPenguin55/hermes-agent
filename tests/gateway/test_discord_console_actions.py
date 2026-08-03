@@ -138,7 +138,7 @@ asyncio.run(run())
 ''')
 
 
-def test_more_category_is_ephemeral_information_only_and_disabled_branch_noops():
+def test_more_category_is_ephemeral_information_only_and_disabled_replay_is_acknowledged():
     _probe('''
 async def run():
     adapter = Adapter()
@@ -153,7 +153,9 @@ async def run():
     branch = interaction()
     await router(branch, "mihoyo_wiki", "branch-thread")
     assert adapter.dispatched == [] and adapter.threads == []
-    assert branch.response.sent == [] and branch.response.modals == []
+    assert branch.response.sent[0][1]["ephemeral"] is True
+    assert "unavailable" in branch.response.sent[0][0].lower()
+    assert branch.response.modals == []
 asyncio.run(run())
 ''')
 
@@ -169,5 +171,37 @@ async def run():
         assert adapter.auth == []
         assert adapter.dispatched == [] and adapter.threads == []
         assert i.response.sent and i.response.sent[0][1]["ephemeral"] is True
+asyncio.run(run())
+''')
+
+
+def test_unknown_console_is_ephemerally_acknowledged_without_side_effects():
+    _probe('''
+async def run():
+    adapter = Adapter()
+    i = interaction()
+    await ConsoleActionRouter(adapter)(i, "deleted-console", "status")
+    assert adapter.auth == []
+    assert adapter.dispatched == [] and adapter.threads == []
+    assert i.response.sent[0][1]["ephemeral"] is True
+    assert "unknown console" in i.response.sent[0][0].lower()
+asyncio.run(run())
+''')
+
+
+def test_rejected_route_uses_followup_when_interaction_is_already_responded():
+    _probe('''
+async def run():
+    adapter = Adapter()
+    router = ConsoleActionRouter(adapter)
+    i = interaction(response_done=True)
+    await router(i, "deleted-console", "status")
+    assert i.response.sent == []
+    assert i.followup.sent[0][1]["ephemeral"] is True
+
+    no_followup = interaction(response_done=True, with_followup=False)
+    await router(no_followup, "mihoyo_wiki", "branch-thread")
+    assert no_followup.response.sent == []
+    assert adapter.auth == [] and adapter.dispatched == [] and adapter.threads == []
 asyncio.run(run())
 ''')

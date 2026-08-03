@@ -93,3 +93,43 @@ async def run():
     assert adapter.dispatched == []
 asyncio.run(run())
 ''')
+
+
+def test_resolved_confirm_and_cancel_replays_acknowledge_without_side_effects():
+    _probe('''
+async def run():
+    for first, replay in (("confirm", "confirm"), ("confirm", "cancel"), ("cancel", "confirm"), ("cancel", "cancel")):
+        adapter = Adapter()
+        opened = interaction()
+        await ConsoleActionRouter(adapter)(opened, "home", "new")
+        view = opened.response.sent[0][1]["view"]
+        await getattr(view, first).callback(interaction())
+        auth_before = list(adapter.auth)
+        dispatch_before = list(adapter.dispatched)
+
+        repeated = interaction()
+        await getattr(view, replay).callback(repeated)
+        assert adapter.auth == auth_before
+        assert adapter.dispatched == dispatch_before
+        assert repeated.response.sent[0][1]["ephemeral"] is True
+        assert "already" in repeated.response.sent[0][0].lower()
+asyncio.run(run())
+''')
+
+
+def test_resolved_replay_does_not_repeat_an_initial_response():
+    _probe('''
+async def run():
+    adapter = Adapter()
+    opened = interaction()
+    await ConsoleActionRouter(adapter)(opened, "home", "new")
+    view = opened.response.sent[0][1]["view"]
+    await view.cancel.callback(interaction())
+
+    repeated = interaction(response_done=True)
+    await view.confirm.callback(repeated)
+    assert repeated.response.sent == []
+    assert repeated.followup.sent[0][1]["ephemeral"] is True
+    assert adapter.dispatched == []
+asyncio.run(run())
+''')

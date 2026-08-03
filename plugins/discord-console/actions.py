@@ -31,6 +31,30 @@ _CONFIRMATIONS = {
 _MORE_BY_VALUE = {category.value: category for category in MORE_CATEGORIES}
 
 
+async def _safe_ephemeral_ack(
+    interaction: discord.Interaction, message: str,
+) -> None:
+    """Acknowledge a rejected interaction without responding twice."""
+    response = getattr(interaction, "response", None)
+    is_done = getattr(response, "is_done", None)
+    done = bool(is_done()) if callable(is_done) else bool(is_done)
+    if response is not None and not done:
+        try:
+            await response.send_message(message, ephemeral=True)
+            return
+        except discord.InteractionResponded:
+            # Another path won the response race; a followup is still valid.
+            pass
+
+    followup = getattr(interaction, "followup", None)
+    send = getattr(followup, "send", None)
+    if callable(send):
+        try:
+            await send(message, ephemeral=True)
+        except discord.InteractionResponded:
+            pass
+
+
 class ConsoleCommandModal(discord.ui.Modal):
     """Collect one required prompt and dispatch it as a Gateway command."""
 
@@ -99,9 +123,9 @@ class ConsoleConfirmView(discord.ui.View):
     async def _authorize_invoker(self, interaction: discord.Interaction) -> bool:
         if str(getattr(getattr(interaction, "user", None), "id", "")) == self.user_id:
             return True
-        await interaction.response.send_message(
+        await _safe_ephemeral_ack(
+            interaction,
             "Only the user who opened this confirmation can answer it.",
-            ephemeral=True,
         )
         return False
 
@@ -115,7 +139,10 @@ class ConsoleConfirmView(discord.ui.View):
     async def confirm(
         self, interaction: discord.Interaction, button: discord.ui.Button,
     ) -> None:
-        if self.resolved or not await self._authorize_invoker(interaction):
+        if self.resolved:
+            await _safe_ephemeral_ack(interaction, "This confirmation was already resolved.")
+            return
+        if not await self._authorize_invoker(interaction):
             return
         self._finish()
         await self.adapter.dispatch_console_command(interaction, self.command)
@@ -124,7 +151,10 @@ class ConsoleConfirmView(discord.ui.View):
     async def cancel(
         self, interaction: discord.Interaction, button: discord.ui.Button,
     ) -> None:
-        if self.resolved or not await self._authorize_invoker(interaction):
+        if self.resolved:
+            await _safe_ephemeral_ack(interaction, "This confirmation was already resolved.")
+            return
+        if not await self._authorize_invoker(interaction):
             return
         self._finish()
         await interaction.response.edit_message(content="Cancelled.", view=self)
@@ -141,6 +171,7 @@ class ConsoleActionRouter:
     ) -> None:
         layout = CONSOLE_LAYOUTS.get(console_type)
         if layout is None:
+            await _safe_ephemeral_ack(interaction, "Unknown console.")
             return
         allowed_actions = {
             item.action: item
@@ -148,11 +179,10 @@ class ConsoleActionRouter:
         }
         is_more = action.startswith("more:")
         if not is_more and action not in allowed_actions:
-            await interaction.response.send_message(
-                "Unknown console action.", ephemeral=True,
-            )
+            await _safe_ephemeral_ack(interaction, "Unknown console action.")
             return
         if not is_more and allowed_actions[action].disabled:
+            await _safe_ephemeral_ack(interaction, "This console action is unavailable.")
             return
 
         if is_more:
@@ -160,9 +190,7 @@ class ConsoleActionRouter:
                 return
             category = _MORE_BY_VALUE.get(action.partition(":")[2])
             if category is None:
-                await interaction.response.send_message(
-                    "Unknown command category.", ephemeral=True,
-                )
+                await _safe_ephemeral_ack(interaction, "Unknown command category.")
                 return
             commands = "\n".join(f"• `/{command}`" for command in category.commands)
             await interaction.response.send_message(
@@ -204,6 +232,4 @@ class ConsoleActionRouter:
         if command is not None:
             await self.adapter.dispatch_console_command(interaction, command)
             return
-        await interaction.response.send_message(
-            "Unknown console action.", ephemeral=True,
-        )
+        await _safe_ephemeral_ack(interaction, "Unknown console action.")
