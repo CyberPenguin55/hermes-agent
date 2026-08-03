@@ -1,6 +1,12 @@
 """Discord console plugin public layout and persistent View API."""
 
 from .console import ActionHandler, ConsoleView
+from .actions import (
+    ConsoleActionRouter,
+    ConsoleCommandModal,
+    ConsoleConfirmView,
+    NewThreadModal,
+)
 from .layouts import (
     ActionDef,
     CONSOLE_LAYOUTS,
@@ -26,6 +32,9 @@ __all__ = [
     "ActionHandler",
     "CONSOLE_LAYOUTS",
     "ConsoleLayout",
+    "ConsoleActionRouter",
+    "ConsoleCommandModal",
+    "ConsoleConfirmView",
     "ConsoleManager",
     "ConsoleState",
     "ConsoleView",
@@ -33,6 +42,7 @@ __all__ = [
     "MoreCategory",
     "MoreMenu",
     "NavLink",
+    "NewThreadModal",
     "RenderedConsole",
     "STATE_SCHEMA_VERSION",
     "StateUpdater",
@@ -43,4 +53,4 @@ __all__ = [
 
 
 def register(ctx) -> None:
-    """Expose importable APIs only; runtime wiring arrives in a later phase."""
+    """Expose importable console APIs; deployment wiring remains explicit."""

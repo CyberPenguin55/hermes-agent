@@ -1,0 +1,55 @@
+"""Isolated real-discord.py probe support for console tests."""
+from __future__ import annotations
+
+import subprocess
+import sys
+import textwrap
+
+PREAMBLE = r'''
+import asyncio
+import importlib
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+import discord
+
+actions = importlib.import_module("plugins.discord-console.actions")
+ConsoleActionRouter = actions.ConsoleActionRouter
+ConsoleCommandModal = actions.ConsoleCommandModal
+NewThreadModal = actions.NewThreadModal
+DiscordAdapter = importlib.import_module("plugins.platforms.discord.adapter").DiscordAdapter
+
+class Response:
+    def __init__(self):
+        self.sent, self.modals, self.edits, self.deferred = [], [], [], []
+    async def send_message(self, content=None, **kwargs): self.sent.append((content, kwargs))
+    async def send_modal(self, modal): self.modals.append(modal)
+    async def edit_message(self, **kwargs): self.edits.append(kwargs)
+    async def defer(self, **kwargs): self.deferred.append(kwargs)
+
+class Adapter:
+    def __init__(self, allowed=True):
+        self.allowed, self.auth, self.dispatched, self.threads = allowed, [], [], []
+    async def check_console_authorization(self, interaction, command):
+        self.auth.append(command)
+        if not self.allowed:
+            await interaction.response.send_message("not authorized", ephemeral=True)
+        return self.allowed
+    async def dispatch_console_command(self, interaction, command):
+        if not await self.check_console_authorization(interaction, command): return False
+        self.dispatched.append((interaction, command)); return True
+    async def open_thread(self, interaction, name, message="", auto_archive_duration=1440):
+        if not await self.check_console_authorization(interaction, "/thread"): return False
+        self.threads.append((interaction, name, message, auto_archive_duration)); return True
+
+def interaction(user_id=7):
+    return SimpleNamespace(response=Response(), user=SimpleNamespace(id=user_id, display_name="Penguin"),
+                           channel=SimpleNamespace(id=123), channel_id=123)
+'''
+
+
+def probe(source: str) -> None:
+    result = subprocess.run(
+        [sys.executable, "-c", PREAMBLE + "\n" + textwrap.dedent(source)],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

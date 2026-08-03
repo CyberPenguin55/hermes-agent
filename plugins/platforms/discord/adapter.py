@@ -3500,6 +3500,32 @@ class DiscordAdapter(BasePlatformAdapter):
         except Exception as e:
             logger.debug("Discord interaction cleanup failed: %s", e)
 
+    async def check_console_authorization(
+        self, interaction: discord.Interaction, command_text: str,
+    ) -> bool:
+        """Apply normal slash authorization to a component interaction."""
+        return await self._check_slash_authorization(interaction, command_text)
+
+    async def dispatch_console_command(
+        self, interaction: discord.Interaction, command_text: str,
+    ) -> bool:
+        """Dispatch through the slash event path, preserving picker/session semantics."""
+        await self._run_simple_slash(interaction, command_text)
+        return True
+
+    async def open_thread(
+        self,
+        interaction: discord.Interaction,
+        name: str,
+        message: str = "",
+        auto_archive_duration: int = 1440,
+    ) -> bool:
+        """Open a native Discord thread using the existing slash helper."""
+        await self._handle_thread_create_slash(
+            interaction, name, message, auto_archive_duration,
+        )
+        return True
+
     def _register_slash_commands(self) -> None:
         """Register Discord slash commands on the command tree."""
         if not self._client:
