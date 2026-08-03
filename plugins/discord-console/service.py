@@ -128,31 +128,24 @@ class ConsoleService:
         return CommandResult("\n".join(lines), token=token)
 
     def _consume(
-        self, parsed: ParsedCommand, channels: Mapping[str, str], guild_id: str,
-        user_id: str, current_channel_id: str,
-    ) -> Mapping[str, str] | None:
-        if not parsed.confirmation:
-            return None
+        self, parsed: ParsedCommand, guild_id: str, user_id: str,
+        current_channel_id: str,
+    ) -> Mapping[str, str]:
         saved = self._confirmations.pop(str(parsed.confirmation), None)
         if saved is None:
             raise CommandError("Invalid, expired, or mismatched confirmation token")
         expires_at, expected = saved
         expected_action, expected_identity, expected_guild, expected_user = expected
         restored = dict(expected_identity)
-        actual_identity = tuple(
-            (str(key), str(channels[key])) for key in CONSOLE_LAYOUTS
-        ) if channels else expected_identity
-        actual = (str(parsed.action), actual_identity, str(guild_id), str(user_id))
         if (
             self._clock() > expires_at
-            or expected != actual
             or expected_action != str(parsed.action)
             or expected_guild != str(guild_id)
             or expected_user != str(user_id)
-            or (
-                parsed.action == "install"
-                and str(current_channel_id) not in restored.values()
-            )
+            or str(current_channel_id) not in restored.values()
+            or (parsed.channels and {
+                str(key): str(value) for key, value in parsed.channels.items()
+            } != restored)
         ):
             raise CommandError("Invalid, expired, or mismatched confirmation token")
         return restored
@@ -183,6 +176,29 @@ class ConsoleService:
         self, parsed: ParsedCommand, guild_id: str, invoker_user_id: str,
         current_channel_id: str,
     ) -> CommandResult:
+        # Authenticate and consume confirmation attempts before persisted state
+        # access so invalid tokens cannot probe state shape or guild ownership.
+        if parsed.confirmation:
+            channels = self._consume(
+                parsed, guild_id, invoker_user_id, current_channel_id
+            )
+            states = self.manager.load_state()
+            if parsed.action in {"update", "repair"}:
+                current_mapping = (
+                    {key: states[key].channel_id for key in CONSOLE_LAYOUTS}
+                    if set(states) == set(CONSOLE_LAYOUTS) else None
+                )
+                if (
+                    current_mapping != dict(channels)
+                    or any(state.guild_id != guild_id for state in states.values())
+                ):
+                    return CommandResult("Confirmation rejected: state changed", ok=False)
+            if parsed.action == "install":
+                return await self.install(channels, guild_id)
+            if parsed.action == "update":
+                return await self.update(channels, guild_id)
+            return await self.repair(channels, guild_id)
+
         states = self.manager.load_state()
         foreign = [key for key, state in states.items() if state.guild_id != guild_id]
         if foreign:
@@ -200,17 +216,7 @@ class ConsoleService:
                 )
             channels = {key: states[key].channel_id for key in CONSOLE_LAYOUTS}
 
-        confirmed_channels = self._consume(
-            parsed, channels, guild_id, invoker_user_id, current_channel_id
-        )
-        if confirmed_channels is None:
-            return self._plan(parsed.action, channels, guild_id, invoker_user_id)
-        channels = confirmed_channels
-        if parsed.action == "install":
-            return await self.install(channels, guild_id)
-        if parsed.action == "update":
-            return await self.update(channels, guild_id)
-        return await self.repair(channels, guild_id)
+        return self._plan(parsed.action, channels, guild_id, invoker_user_id)
 
     async def _fetch_owned(self, state: ConsoleState) -> tuple[Any | None, str]:
         try:

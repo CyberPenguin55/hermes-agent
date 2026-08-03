@@ -17,8 +17,13 @@ The first invocation is read-only. It prints a four-item checklist and an exact
 confirmation command such as `/console install confirm=<token>`. Run that
 printed command directly; the four mappings do not need to be repeated because
 the service restores them from the single-use token. The token is bound to the
-invoking user, exact action, guild, and mapping, and install confirmation is
-accepted only from one of those four mapped target channels.
+invoking user, exact action, guild, and mapping, and every confirmation is
+accepted only from one of those four mapped target channels. Confirmation
+attempts atomically consume the token before persisted state is read; missing,
+expired, or identity-mismatched tokens return the same generic error without a
+Discord fetch. For `update` and `repair`, the saved mapping is also a state
+snapshot: if persisted guild/channel identity changes after planning, execution
+fails closed without revealing the changed entry.
 Tokens expire after 15 minutes and the bounded token cache evicts its oldest
 entry when full. Any confirmation attempt consumes the token, including an
 expired or mismatched attempt. Confirmed management transactions are

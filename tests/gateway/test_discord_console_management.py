@@ -439,20 +439,107 @@ async def test_confirmation_ttl_capacity_and_first_attempt_consumption(tmp_path)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("state_kind", ["foreign", "incomplete"])
+async def test_invalid_confirmation_does_not_read_or_probe_persisted_state(service, state_kind):
+    svc, fake = service
+    state = ConsoleState("8" if state_kind == "foreign" else "7", "10", "secret-message", 1, "secret-hash", "home")
+    svc.manager.write_state({"home": state})
+    original_load = svc.manager.load_state
+    state_reads = []
+
+    def observed_load():
+        state_reads.append(True)
+        return original_load()
+
+    svc.manager.load_state = observed_load
+    result = await svc.execute(
+        "update confirm=invalid", guild_id="7", current_channel_id="10",
+        invoker_user_id="alice",
+    )
+
+    assert result.text == "Invalid, expired, or mismatched confirmation token"
+    assert not result.ok
+    assert not state_reads
+    assert not fake.fetch_calls
+
+
+@pytest.mark.asyncio
+async def test_wrong_action_consumes_confirmation_before_state_access(service):
+    svc, fake = service
+    plan = await svc.execute(
+        "install " + args(), guild_id="7", current_channel_id="10",
+        invoker_user_id="alice",
+    )
+    wrong = await svc.execute(
+        f"repair confirm={plan.token}", guild_id="7", current_channel_id="10",
+        invoker_user_id="alice",
+    )
+    replay = await svc.execute(
+        f"install confirm={plan.token}", guild_id="7", current_channel_id="10",
+        invoker_user_id="alice",
+    )
+
+    assert wrong.text == replay.text == "Invalid, expired, or mismatched confirmation token"
+    assert not wrong.ok and not replay.ok
+    assert not fake.created and not fake.fetch_calls
+
+
+@pytest.mark.asyncio
+async def test_confirmed_update_fails_closed_when_state_mapping_changed_after_plan(service):
+    svc, fake = service
+    install_plan = await svc.execute("install " + args(), guild_id="7", current_channel_id="10")
+    await svc.execute(f"install confirm={install_plan.token}", guild_id="7", current_channel_id="10")
+    plan = await svc.execute("update", guild_id="7", current_channel_id="10")
+    states = svc.manager.load_state()
+    old = states["home"]
+    states["home"] = ConsoleState(
+        old.guild_id, "11", old.message_id, old.schema_version,
+        old.layout_hash, old.console_type,
+    )
+    svc.manager.write_state(states)
+    fake.fetch_calls.clear()
+    fake.edited.clear()
+
+    changed = await svc.execute(f"update confirm={plan.token}", guild_id="7", current_channel_id="10")
+    replay = await svc.execute(f"update confirm={plan.token}", guild_id="7", current_channel_id="10")
+
+    assert not changed.ok and "state changed" in changed.text.lower()
+    assert replay.text == "Invalid, expired, or mismatched confirmation token"
+    assert not fake.fetch_calls and not fake.edited
+
+
+@pytest.mark.asyncio
+async def test_non_target_channel_consumes_update_confirmation(service):
+    svc, fake = service
+    install_plan = await svc.execute("install " + args(), guild_id="7", current_channel_id="10")
+    await svc.execute(f"install confirm={install_plan.token}", guild_id="7", current_channel_id="10")
+    plan = await svc.execute("update", guild_id="7", current_channel_id="10")
+
+    rejected = await svc.execute(f"update confirm={plan.token}", guild_id="7", current_channel_id="99")
+    replay = await svc.execute(f"update confirm={plan.token}", guild_id="7", current_channel_id="10")
+
+    assert rejected.text == replay.text == "Invalid, expired, or mismatched confirmation token"
+    assert not fake.edited
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["install", "update", "repair"])
 async def test_mutations_fail_closed_globally_on_any_cross_guild_state(service, action):
     svc, fake = service
-    plan = await svc.execute("install " + args(), guild_id="7", current_channel_id="10")
-    await svc.execute("install " + args(plan.token), guild_id="7", current_channel_id="10")
+    install_plan = await svc.execute("install " + args(), guild_id="7", current_channel_id="10")
+    await svc.execute("install " + args(install_plan.token), guild_id="7", current_channel_id="10")
+    raw = "install " + args() if action == "install" else action
+    plan = await svc.execute(raw, guild_id="7", current_channel_id="10")
     states = svc.manager.load_state()
     old = states["home"]
     states["home"] = ConsoleState("8", old.channel_id, old.message_id, old.schema_version, old.layout_hash, old.console_type)
     svc.manager.write_state(states)
     fake.created.clear(); fake.edited.clear(); fake.pinned.clear()
-    raw = "install " + args() if action == "install" else action
-    plan = await svc.execute(raw, guild_id="7", current_channel_id="10")
     result = await svc.execute(raw + f" confirm={plan.token}", guild_id="7", current_channel_id="10")
-    assert not result.ok and "guild-mismatch" in result.text
+    assert not result.ok
+    assert any(marker in result.text for marker in (
+        "guild-mismatch", "channel-mismatch", "state changed",
+    ))
     assert not fake.created and not fake.edited and not fake.pinned
 
 
