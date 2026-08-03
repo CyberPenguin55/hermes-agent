@@ -58,6 +58,19 @@ async def test_persistent_views_are_added_with_message_id_and_prefix():
     assert adapter._client.add_view.call_args.kwargs == {"message_id": 123}
 
 
+def test_registration_after_connected_startup_is_installed_immediately():
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="fake"))
+    adapter._client = SimpleNamespace(add_view=MagicMock())
+    adapter._ready_event.set()
+
+    registration = adapter.register_persistent_view(
+        lambda: _View(), message_id="123", custom_id_prefix="console:"
+    )
+
+    adapter._client.add_view.assert_called_once()
+    assert registration in adapter._persistent_view_registrations
+
+
 @pytest.mark.asyncio
 async def test_persistent_view_allows_link_button_alongside_callback_button():
     adapter = DiscordAdapter(PlatformConfig(enabled=True, token="fake"))

@@ -5675,6 +5675,12 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
         except Exception as e:
             logger.error("Secondary-profile adapter startup failed: %s", e, exc_info=True)
 
+        try:
+            from hermes_cli.plugins import get_plugin_manager
+            await get_plugin_manager().invoke_hook_async("gateway_startup", gateway=self)
+        except Exception:
+            logger.warning("gateway_startup plugin hook failed", exc_info=True)
+
         if connected_count == 0:
             if startup_nonretryable_errors:
                 reason = "; ".join(startup_nonretryable_errors)
@@ -6660,6 +6666,12 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
                         _entry[0] if isinstance(_entry, tuple) else _entry
                     )
                     self._cleanup_agent_resources(_agent)
+
+            try:
+                from hermes_cli.plugins import get_plugin_manager
+                await get_plugin_manager().close()
+            except Exception:
+                logger.warning("Plugin shutdown failed", exc_info=True)
 
             for platform, adapter in list(self.adapters.items()):
                 _adapter_started_at = time.monotonic()

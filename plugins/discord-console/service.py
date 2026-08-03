@@ -1,0 +1,341 @@
+"""Confirmed Discord console management workflows.
+
+The service depends only on :class:`DiscordConsoleCapability`; it never sees a
+Discord client.  Network operations are isolated per target and successful
+state changes are merged in one atomic write.
+"""
+from __future__ import annotations
+
+import inspect
+import secrets
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Mapping, Protocol
+
+from .commands import CommandError, HELP, ParsedCommand, parse_command
+from .console import ConsoleView
+from .layouts import CONSOLE_LAYOUTS, ConsoleLayout
+from .manager import ConsoleManager, ConsoleState, RenderedConsole, UpsertResult, render_hash
+
+
+class DiscordConsoleCapability(Protocol):
+    bot_user_id: str
+
+    async def fetch_message(self, guild_id: str, channel_id: str, message_id: str) -> Any: ...
+    async def edit_message(self, message: Any, payload: Any) -> Any: ...
+    async def create_message(self, guild_id: str, channel_id: str, payload: Any) -> Any: ...
+    async def pin_message(self, message: Any) -> None: ...
+    def register_persistent_view(self, factory, *, message_id: str, custom_id_prefix: str) -> Any: ...
+    def unregister_persistent_view(self, registration: Any) -> Any: ...
+
+
+@dataclass(frozen=True)
+class ConsolePayload:
+    content: str
+    view: Any
+
+
+@dataclass(frozen=True)
+class CommandResult:
+    text: str
+    ok: bool = True
+    token: str | None = None
+
+
+_LABELS = {
+    "home": "Home",
+    "hermes_ops": "Hermes 运维",
+    "mihoyo_wiki": "mihoyo-wiki",
+    "mac_ops": "Mac 运维",
+}
+
+
+def _is_missing(exc: BaseException) -> bool:
+    return (
+        type(exc).__name__ == "NotFound"
+        or getattr(exc, "status", None) == 404
+        or getattr(exc, "code", None) == 404
+    )
+
+
+class ConsoleService:
+    def __init__(self, capability: DiscordConsoleCapability, *, state_path: Path | None = None):
+        self.capability = capability
+        self.manager = ConsoleManager(
+            state_path=state_path,
+            bot_user_id=str(capability.bot_user_id),
+            fetch_message=capability.fetch_message,
+            edit_message=capability.edit_message,
+        )
+        self._confirmations: dict[str, tuple[str, tuple[tuple[str, str], ...], str, str]] = {}
+        self._registrations: list[Any] = []
+        self._disposed = False
+
+    def _nav_urls(self, channels: Mapping[str, str], guild_id: str) -> dict[str, str]:
+        return {
+            target: f"https://discord.com/channels/{guild_id}/{channels[target]}"
+            for target in CONSOLE_LAYOUTS
+        }
+
+    def _render(self, console_type: str, channels: Mapping[str, str], guild_id: str) -> RenderedConsole:
+        layout = CONSOLE_LAYOUTS[console_type]
+        handler = getattr(self.capability, "action_handler", None)
+        view = ConsoleView(
+            console_type,
+            nav_urls=self._nav_urls(channels, guild_id),
+            handler=handler,
+        )
+        body = "\n".join((f"**{layout.title}**", *layout.compact_body_lines))
+        fingerprint = {
+            "guild_id": str(guild_id),
+            "channels": {key: str(channels[key]) for key in sorted(channels)},
+        }
+        return RenderedConsole(ConsolePayload(body, view), fingerprint)
+
+    def _digest(self, console_type: str, channels: Mapping[str, str], guild_id: str) -> str:
+        rendered = self._render(console_type, channels, guild_id)
+        return render_hash(CONSOLE_LAYOUTS[console_type], rendered.fingerprint)
+
+    def _plan(self, action: str, channels: Mapping[str, str], guild_id: str, user_id: str) -> CommandResult:
+        identity = tuple((key, str(channels[key])) for key in CONSOLE_LAYOUTS)
+        token = secrets.token_urlsafe(18)
+        self._confirmations[token] = (action, identity, str(guild_id), str(user_id))
+        lines = [f"{action.upper()} plan — no Discord messages have been changed:"]
+        lines.extend(f"- {_LABELS[key]} → <#{channel_id}>" for key, channel_id in identity)
+        lines.append(f"Confirm this exact per-target checklist with `/console {action} confirm={token}`")
+        return CommandResult("\n".join(lines), token=token)
+
+    def _consume(self, parsed: ParsedCommand, channels: Mapping[str, str], guild_id: str, user_id: str) -> bool:
+        if not parsed.confirmation:
+            return False
+        expected = self._confirmations.pop(parsed.confirmation, None)
+        actual = (parsed.action, tuple((key, str(channels[key])) for key in CONSOLE_LAYOUTS), str(guild_id), str(user_id))
+        if expected is None or not secrets.compare_digest(repr(expected), repr(actual)):
+            raise CommandError("Invalid, expired, or mismatched confirmation token")
+        return True
+
+    async def execute(
+        self, raw: str, *, guild_id: str, current_channel_id: str,
+        invoker_user_id: str = "",
+    ) -> CommandResult:
+        try:
+            parsed = parse_command(raw, current_channel_id=current_channel_id)
+            if parsed.action == "help":
+                return CommandResult(HELP)
+            if parsed.action == "status":
+                return await self.status(str(guild_id))
+
+            states = self.manager.load_state()
+            if parsed.action == "install":
+                channels = parsed.channels
+            else:
+                if set(states) != set(CONSOLE_LAYOUTS):
+                    return CommandResult(
+                        f"{parsed.action} requires four tracked consoles; run /console install first.",
+                        ok=False,
+                    )
+                channels = {key: states[key].channel_id for key in CONSOLE_LAYOUTS}
+
+            if not self._consume(parsed, channels, str(guild_id), str(invoker_user_id)):
+                return self._plan(parsed.action, channels, str(guild_id), str(invoker_user_id))
+            if parsed.action == "install":
+                return await self.install(channels, str(guild_id))
+            if parsed.action == "update":
+                return await self.update(channels, str(guild_id))
+            return await self.repair(channels, str(guild_id))
+        except CommandError as exc:
+            return CommandResult(str(exc), ok=False)
+
+    async def _fetch_owned(self, state: ConsoleState) -> tuple[Any | None, str]:
+        try:
+            message = await self.capability.fetch_message(
+                state.guild_id, state.channel_id, state.message_id
+            )
+        except Exception as exc:
+            return (None, "missing" if _is_missing(exc) else "fetch-failed")
+        if message is None:
+            return None, "missing"
+        author_id = getattr(getattr(message, "author", None), "id", None)
+        if author_id is None or str(author_id) != str(self.capability.bot_user_id):
+            return None, "wrong-author"
+        return message, "ok"
+
+    async def install(self, channels: Mapping[str, str], guild_id: str) -> CommandResult:
+        old_states = self.manager.load_state()
+        updates: dict[str, ConsoleState] = {}
+        lines: list[str] = []
+        mismatches = [
+            console_type for console_type, old in old_states.items()
+            if old.guild_id != str(guild_id)
+            or old.channel_id != str(channels.get(console_type, ""))
+        ]
+        if mismatches:
+            return CommandResult(
+                "\n".join(f"{key}: failed/channel-mismatch" for key in mismatches),
+                ok=False,
+            )
+        for console_type in CONSOLE_LAYOUTS:
+            old = old_states.get(console_type)
+            if old is not None:
+                message, reason = await self._fetch_owned(old)
+                if reason == "wrong-author":
+                    lines.append(f"{console_type}: failed/wrong-author")
+                    continue
+                if reason == "ok":
+                    try:
+                        rendered = self._render(console_type, channels, guild_id)
+                        await self.capability.edit_message(message, rendered.payload)
+                    except Exception:
+                        lines.append(f"{console_type}: failed/edit-failed")
+                        continue
+                    updates[console_type] = ConsoleState(
+                        guild_id, str(channels[console_type]), old.message_id, old.schema_version,
+                        self._digest(console_type, channels, guild_id), console_type,
+                    )
+                    lines.append(f"{console_type}: updated")
+                    continue
+                # Missing tracked messages are intentionally not recreated by install.
+                lines.append(f"{console_type}: stale/{reason}; use repair")
+                continue
+            try:
+                rendered = self._render(console_type, channels, guild_id)
+                message = await self.capability.create_message(
+                    guild_id, str(channels[console_type]), rendered.payload
+                )
+            except Exception:
+                lines.append(f"{console_type}: failed/create-failed")
+                continue
+            updates[console_type] = ConsoleState(
+                guild_id, str(channels[console_type]), str(message.id), 1,
+                self._digest(console_type, channels, guild_id), console_type,
+            )
+            try:
+                await self.capability.pin_message(message)
+            except Exception:
+                lines.append(f"{console_type}: created/failed-pin (tracked for safe retry)")
+            else:
+                lines.append(f"{console_type}: installed+pinned")
+        if updates:
+            self.manager.update_state(lambda current: {**current, **updates})
+        return CommandResult("\n".join(lines), ok=all("failed" not in line and "stale" not in line for line in lines))
+
+    async def update(self, channels: Mapping[str, str], guild_id: str) -> CommandResult:
+        async def render(console_type: str, layout: ConsoleLayout) -> RenderedConsole:
+            return self._render(console_type, channels, guild_id)
+
+        results = await self.manager.upsert(CONSOLE_LAYOUTS, render)
+        lines = []
+        for key, result in results.items():
+            status = "failed" if result.reason == "wrong-author" else result.status
+            if result.reason:
+                status += f"/{result.reason}"
+            lines.append(f"{key}: {status}")
+        return CommandResult("\n".join(lines), ok=all(r.status in {"updated", "unchanged"} for r in results.values()))
+
+    async def repair(self, channels: Mapping[str, str], guild_id: str) -> CommandResult:
+        states = self.manager.load_state()
+        updates: dict[str, ConsoleState] = {}
+        lines = []
+        for console_type in CONSOLE_LAYOUTS:
+            old = states[console_type]
+            message, reason = await self._fetch_owned(old)
+            if reason == "ok":
+                lines.append(f"{console_type}: healthy")
+                continue
+            if reason == "wrong-author":
+                lines.append(f"{console_type}: failed/wrong-author")
+                continue
+            if reason == "fetch-failed":
+                lines.append(f"{console_type}: failed/fetch-failed")
+                continue
+            try:
+                rendered = self._render(console_type, channels, guild_id)
+                message = await self.capability.create_message(
+                    guild_id, old.channel_id, rendered.payload
+                )
+            except Exception:
+                lines.append(f"{console_type}: failed/create-failed")
+                continue
+            updates[console_type] = ConsoleState(
+                guild_id, old.channel_id, str(message.id), old.schema_version,
+                self._digest(console_type, channels, guild_id), console_type,
+            )
+            try:
+                await self.capability.pin_message(message)
+            except Exception:
+                lines.append(f"{console_type}: repaired/failed-pin (tracked)")
+            else:
+                lines.append(f"{console_type}: repaired")
+        if updates:
+            self.manager.update_state(lambda current: {**current, **updates})
+        return CommandResult("\n".join(lines), ok=all("failed" not in line for line in lines))
+
+    async def status(self, guild_id: str) -> CommandResult:
+        states = self.manager.load_state()
+        channels = {key: state.channel_id for key, state in states.items()}
+        lines = []
+        for console_type in CONSOLE_LAYOUTS:
+            state = states.get(console_type)
+            if state is None:
+                lines.append(f"{console_type}: identity=untracked fetch=stale layout=stale")
+                continue
+            identity = "match" if state.guild_id == guild_id and state.console_type == console_type else "mismatch"
+            message, reason = await self._fetch_owned(state)
+            fetch = "ok" if reason == "ok" else f"stale/{reason}"
+            if set(channels) == set(CONSOLE_LAYOUTS):
+                expected = self._digest(console_type, channels, state.guild_id)
+                layout = "match" if expected == state.layout_hash else "stale"
+            else:
+                layout = "stale"
+            lines.append(
+                f"{console_type}: channel={state.channel_id} message={state.message_id} "
+                f"identity={identity} fetch={fetch} layout={layout}"
+            )
+        return CommandResult("\n".join(lines), ok=all("stale" not in line and "mismatch" not in line for line in lines))
+
+    async def restore(self) -> dict[str, UpsertResult]:
+        """Reconcile owned tracked messages, then register only safe results."""
+        states = self.manager.load_state()
+        channels = {key: state.channel_id for key, state in states.items()}
+        results: dict[str, UpsertResult] = {}
+        if set(channels) != set(CONSOLE_LAYOUTS):
+            return {key: UpsertResult("stale", "incomplete-state") for key in CONSOLE_LAYOUTS}
+        async def render(console_type: str, layout: ConsoleLayout) -> RenderedConsole:
+            return self._render(console_type, channels, states[console_type].guild_id)
+
+        reconciled = await self.manager.upsert(CONSOLE_LAYOUTS, render)
+        for console_type, state in states.items():
+            result = reconciled[console_type]
+            if result.status not in {"updated", "unchanged"}:
+                results[console_type] = result
+                continue
+            factory = lambda ct=console_type, gid=state.guild_id: self._render(ct, channels, gid).payload.view
+            try:
+                registration = self.capability.register_persistent_view(
+                    factory, message_id=state.message_id, custom_id_prefix=f"dc:{console_type}:"
+                )
+            except Exception:
+                results[console_type] = UpsertResult("failed", "registration-failed")
+                continue
+            self._registrations.append(registration)
+            results[console_type] = UpsertResult("registered")
+        return results
+
+    async def dispose(self) -> None:
+        if self._disposed:
+            return
+        self._disposed = True
+        registrations, self._registrations = self._registrations, []
+        for registration in registrations:
+            try:
+                result = self.capability.unregister_persistent_view(registration)
+                if inspect.isawaitable(result):
+                    await result
+            except Exception:
+                continue
+        self._confirmations.clear()
+
+
+__all__ = [
+    "CommandResult", "ConsolePayload", "ConsoleService", "DiscordConsoleCapability",
+]

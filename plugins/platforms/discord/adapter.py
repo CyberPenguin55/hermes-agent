@@ -1369,37 +1369,113 @@ class DiscordAdapter(BasePlatformAdapter):
         *,
         message_id: Any,
         custom_id_prefix: str,
-    ) -> None:
+    ) -> Any:
         """Register a minimal factory for a reconnect-safe Discord view."""
-        self._persistent_view_registrations.append(
-            (view_factory, message_id, custom_id_prefix)
-        )
+        registration = (view_factory, message_id, custom_id_prefix)
+        self._persistent_view_registrations.append(registration)
+        if self._client and self._ready_event.is_set():
+            try:
+                self._add_persistent_view_registration(registration)
+            except Exception:
+                with suppress(ValueError):
+                    self._persistent_view_registrations.remove(registration)
+                raise
+        return registration
+
+    def unregister_persistent_view(self, registration: Any) -> None:
+        """Remove a registration owned by a disposed plugin, if still present."""
+        with suppress(ValueError):
+            self._persistent_view_registrations.remove(registration)
+
+    @property
+    def bot_user_id(self) -> str:
+        """Connected bot identity for fail-closed message ownership checks."""
+        return str(getattr(getattr(self._client, "user", None), "id", ""))
+
+    async def fetch_console_message(self, guild_id: str, channel_id: str, message_id: str) -> Any:
+        """Fetch one console message without exposing the Discord client."""
+        if not self._client:
+            raise RuntimeError("Discord is not connected")
+        channel = self._client.get_channel(int(channel_id))
+        if channel is None:
+            channel = await self._client.fetch_channel(int(channel_id))
+        if str(getattr(getattr(channel, "guild", None), "id", "")) != str(guild_id):
+            raise ValueError("channel does not belong to the requested guild")
+        return await channel.fetch_message(int(message_id))
+
+    async def create_console_message(self, guild_id: str, channel_id: str, payload: Any) -> Any:
+        """Create one explicitly confirmed console message."""
+        if not self._client:
+            raise RuntimeError("Discord is not connected")
+        channel = self._client.get_channel(int(channel_id))
+        if channel is None:
+            channel = await self._client.fetch_channel(int(channel_id))
+        if str(getattr(getattr(channel, "guild", None), "id", "")) != str(guild_id):
+            raise ValueError("channel does not belong to the requested guild")
+        return await channel.send(content=payload.content, view=payload.view)
+
+    async def edit_console_message(self, message: Any, payload: Any) -> Any:
+        """Edit a previously ownership-checked console message."""
+        return await message.edit(content=payload.content, view=payload.view)
+
+    async def pin_console_message(self, message: Any) -> None:
+        """Pin one explicitly confirmed console message."""
+        await message.pin(reason="Hermes Discord console management")
+
+    def discord_console_capability(self) -> Any:
+        """Return a narrow management facade that does not expose this adapter/client."""
+        adapter = self
+
+        class _ConsoleCapability:
+            @property
+            def bot_user_id(self) -> str:
+                return adapter.bot_user_id
+
+            fetch_message = staticmethod(adapter.fetch_console_message)
+            edit_message = staticmethod(adapter.edit_console_message)
+            create_message = staticmethod(adapter.create_console_message)
+            pin_message = staticmethod(adapter.pin_console_message)
+            register_persistent_view = staticmethod(adapter.register_persistent_view)
+            unregister_persistent_view = staticmethod(adapter.unregister_persistent_view)
+
+            async def action_handler(self, interaction, console_type, action):
+                from importlib import import_module
+                router = import_module("plugins.discord-console.actions").ConsoleActionRouter(adapter)
+                await router(interaction, console_type, action)
+
+        return _ConsoleCapability()
+
+    def _add_persistent_view_registration(self, registration: Any) -> None:
+        view_factory, message_id, custom_id_prefix = registration
+        view = view_factory()
+        if getattr(view, "timeout", object()) is not None:
+            raise ValueError("timeout must be None")
+        children = list(getattr(view, "children", ()))
+        if not children or any(
+            not child.is_persistent()
+            or (
+                child.is_dispatchable()
+                and (
+                    not isinstance(child.custom_id, str)
+                    or not child.custom_id
+                    or not child.custom_id.startswith(custom_id_prefix)
+                )
+            )
+            for child in children
+        ):
+            raise ValueError(
+                "every callback component must be persistent and have an explicit custom_id with the registered prefix"
+            )
+        self._client.add_view(view, message_id=int(message_id))
 
     async def _register_persistent_views(self) -> None:
         if not self._client:
             return
         for view_factory, message_id, custom_id_prefix in self._persistent_view_registrations:
             try:
-                view = view_factory()
-                if getattr(view, "timeout", object()) is not None:
-                    raise ValueError("timeout must be None")
-                children = list(getattr(view, "children", ()))
-                if not children or any(
-                    not child.is_persistent()
-                    or (
-                        child.is_dispatchable()
-                        and (
-                            not isinstance(child.custom_id, str)
-                            or not child.custom_id
-                            or not child.custom_id.startswith(custom_id_prefix)
-                        )
-                    )
-                    for child in children
-                ):
-                    raise ValueError(
-                        "every callback component must be persistent and have an explicit custom_id with the registered prefix"
-                    )
-                self._client.add_view(view, message_id=int(message_id))
+                self._add_persistent_view_registration(
+                    (view_factory, message_id, custom_id_prefix)
+                )
             except Exception as exc:
                 logger.warning(
                     "[%s] Failed to register persistent view for message %s: %s",

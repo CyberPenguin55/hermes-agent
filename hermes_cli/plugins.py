@@ -153,6 +153,10 @@ VALID_HOOKS: Set[str] = {
     #   {"action": "allow"}  /  None             -> normal dispatch
     # Kwargs: event: MessageEvent, gateway: GatewayRunner, session_store.
     "pre_gateway_dispatch",
+    # Gateway runtime is connected and its narrow platform capabilities are
+    # available. Concrete gateway plugins use this to restore registrations.
+    # Kwargs: gateway: GatewayRunner.
+    "gateway_startup",
     # Approval lifecycle hooks. Fired by tools/approval.py when a dangerous
     # command needs user approval -- fires BOTH for CLI-interactive prompts
     # and for gateway/ACP approvals (Telegram, Discord, Slack, TUI, etc.).
@@ -229,7 +233,7 @@ def _get_enabled_plugins() -> Optional[set]:
 # Data classes
 # ---------------------------------------------------------------------------
 
-_VALID_PLUGIN_KINDS: Set[str] = {"standalone", "backend", "exclusive", "platform", "model-provider"}
+_VALID_PLUGIN_KINDS: Set[str] = {"standalone", "backend", "exclusive", "platform", "gateway", "model-provider"}
 
 
 @dataclass
@@ -260,6 +264,8 @@ class PluginManifest:
     #              available out of the box; user-installed platform plugins
     #              in ~/.hermes/plugins/ still gated by ``plugins.enabled``
     #              (untrusted code).
+    # ``gateway``: gateway lifecycle/command extension. Bundled gateway
+    #              plugins auto-load; user-installed ones remain opt-in.
     kind: str = "standalone"
     # Registry key — path-derived, used by ``plugins.enabled``/``disabled``
     # lookups and by ``hermes plugins list``. For a flat plugin at
@@ -1336,10 +1342,10 @@ class PluginManager:
             # services calls) is driven by ``<category>.provider`` config,
             # enforced by the tool wrapper.
             #
-            # Bundled platform plugins (gateway adapters like IRC) auto-load
-            # for the same reason: every platform Hermes ships must be
-            # available out of the box without the user having to opt in.
-            if manifest.source == "bundled" and manifest.kind in {"backend", "platform"}:
+            # Bundled platform and gateway lifecycle plugins auto-load for the
+            # same reason: shipped gateway integrations must be available out
+            # of the box without requiring an explicit config opt-in.
+            if manifest.source == "bundled" and manifest.kind in {"backend", "platform", "gateway"}:
                 self._load_plugin(manifest)
                 continue
 
@@ -1753,6 +1759,24 @@ class PluginManager:
                     hook_name,
                     getattr(cb, "__name__", repr(cb)),
                     exc,
+                )
+        return results
+
+    async def invoke_hook_async(self, hook_name: str, **kwargs: Any) -> List[Any]:
+        """Await sync or async lifecycle callbacks with per-plugin isolation."""
+        kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
+        results: List[Any] = []
+        for cb in self._hooks.get(hook_name, []):
+            try:
+                ret = cb(**kwargs)
+                if inspect.isawaitable(ret):
+                    ret = await ret
+                if ret is not None:
+                    results.append(ret)
+            except Exception as exc:
+                logger.warning(
+                    "Hook '%s' callback %s raised: %s",
+                    hook_name, getattr(cb, "__name__", repr(cb)), exc,
                 )
         return results
 

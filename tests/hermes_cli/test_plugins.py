@@ -105,6 +105,53 @@ class TestPluginDiscovery:
         assert "hello_plugin" in mgr._plugins
         assert mgr._plugins["hello_plugin"].enabled
 
+    def test_bundled_gateway_plugin_autoloads_but_user_gateway_is_opt_in(
+        self, tmp_path, monkeypatch
+    ):
+        home = tmp_path / "home"
+        bundled = tmp_path / "bundled"
+        user = home / "plugins"
+        _make_plugin_dir(
+            bundled, "bundled_gateway",
+            manifest_extra={"kind": "gateway"}, auto_enable=False,
+        )
+        _make_plugin_dir(
+            user, "user_gateway",
+            manifest_extra={"kind": "gateway"}, auto_enable=False,
+        )
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setattr("hermes_cli.plugins.get_bundled_plugins_dir", lambda: bundled)
+
+        mgr = PluginManager()
+        mgr.discover_and_load()
+
+        assert mgr._plugins["bundled_gateway"].enabled
+        assert not mgr._plugins["user_gateway"].enabled
+
+    @pytest.mark.asyncio
+    async def test_async_gateway_startup_hook_and_disposer_are_isolated(self, caplog):
+        mgr = PluginManager()
+        calls = []
+
+        async def good(**kwargs):
+            calls.append(("hook", kwargs["gateway"]))
+            return "ok"
+
+        async def bad(**kwargs):
+            raise RuntimeError("boom")
+
+        mgr._hooks["gateway_startup"] = [bad, good]
+        mgr._disposers = [
+            (bad, "bad"),
+            (lambda: calls.append(("dispose", None)), "good"),
+        ]
+        with caplog.at_level(logging.WARNING):
+            assert await mgr.invoke_hook_async("gateway_startup", gateway="runner") == ["ok"]
+            await mgr.close()
+            await mgr.close()
+        assert calls == [("hook", "runner"), ("dispose", None)]
+        assert "boom" in caplog.text
+
     def test_plugin_can_register_and_invoke_middleware(self, tmp_path, monkeypatch):
         plugins_dir = tmp_path / "hermes_test" / "plugins"
         _make_plugin_dir(
