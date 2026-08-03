@@ -778,6 +778,8 @@ class DiscordAdapter(BasePlatformAdapter):
         self._typing_tasks: Dict[str, asyncio.Task] = {}
         self._bot_task: Optional[asyncio.Task] = None
         self._post_connect_task: Optional[asyncio.Task] = None
+        # Factories for discord.py persistent views restored after reconnect.
+        self._persistent_view_registrations: List[Tuple[Callable, Any, str]] = []
         # True while disconnect() is intentionally closing discord.py. The
         # bot task's done callback uses this to distinguish an operator/service
         # shutdown from a runtime websocket crash.
@@ -1361,10 +1363,49 @@ class DiscordAdapter(BasePlatformAdapter):
         if interval > 0:
             await asyncio.sleep(interval)
 
+    def register_persistent_view(
+        self,
+        view_factory: Callable,
+        *,
+        message_id: Any,
+        custom_id_prefix: str,
+    ) -> None:
+        """Register a minimal factory for a reconnect-safe Discord view."""
+        self._persistent_view_registrations.append(
+            (view_factory, message_id, custom_id_prefix)
+        )
+
+    async def _register_persistent_views(self) -> None:
+        if not self._client:
+            return
+        for view_factory, message_id, custom_id_prefix in self._persistent_view_registrations:
+            try:
+                view = view_factory()
+                if getattr(view, "timeout", object()) is not None:
+                    raise ValueError("timeout must be None")
+                children = list(getattr(view, "children", ()))
+                custom_ids = [getattr(child, "custom_id", None) for child in children]
+                if not children or any(
+                    not isinstance(custom_id, str)
+                    or not custom_id
+                    or not custom_id.startswith(custom_id_prefix)
+                    for custom_id in custom_ids
+                ):
+                    raise ValueError(
+                        "every interaction component must have an explicit custom_id with the registered prefix"
+                    )
+                self._client.add_view(view, message_id=int(message_id))
+            except Exception as exc:
+                logger.warning(
+                    "[%s] Failed to register persistent view for message %s: %s",
+                    self.name, message_id, exc,
+                )
+
     async def _run_post_connect_initialization(self) -> None:
         """Finish non-critical startup work after Discord is connected."""
         if not self._client:
             return
+        await self._register_persistent_views()
         try:
             sync_policy = self._get_discord_command_sync_policy()
             if sync_policy == "off":

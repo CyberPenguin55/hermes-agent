@@ -283,6 +283,16 @@ class LoadedPlugin:
     error: Optional[str] = None
 
 
+@dataclass(frozen=True)
+class PluginCommandContext:
+    """Host-owned metadata for context-aware plugin command handlers."""
+
+    source: Any = None
+    session_id: Optional[str] = None
+    platform: Optional[str] = None
+    gateway_runner: Any = None
+
+
 # ---------------------------------------------------------------------------
 # PluginContext  – handed to each plugin's ``register()`` function
 # ---------------------------------------------------------------------------
@@ -421,7 +431,8 @@ class PluginContext:
     ) -> None:
         """Register a slash command (e.g. ``/lcm``) available in CLI and gateway sessions.
 
-        The handler signature is ``fn(raw_args: str) -> str | None``.
+        The handler signature is ``fn(raw_args: str) -> str | None`` or
+        ``fn(raw_args: str, context: PluginCommandContext) -> str | None``.
         It may also be an async callable — the gateway dispatch handles both.
 
         Unlike ``register_cli_command()`` (which creates ``hermes <subcommand>``
@@ -445,6 +456,27 @@ class PluginContext:
             )
             return
 
+        try:
+            parameters = list(inspect.signature(handler).parameters.values())
+        except (TypeError, ValueError) as exc:
+            logger.warning(
+                "Plugin '%s' command '/%s' handler signature cannot be inspected: %s. Skipping.",
+                self.manifest.name, clean, exc,
+            )
+            return
+        positional_kinds = {
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        }
+        if len(parameters) not in {1, 2} or any(
+            parameter.kind not in positional_kinds for parameter in parameters
+        ):
+            logger.warning(
+                "Plugin '%s' command '/%s' handler must accept exactly one or two positional parameters. Skipping.",
+                self.manifest.name, clean,
+            )
+            return
+
         # Reject if it conflicts with a built-in command
         try:
             from hermes_cli.commands import resolve_command
@@ -465,6 +497,12 @@ class PluginContext:
             "args_hint": (args_hint or "").strip(),
         }
         logger.debug("Plugin %s registered command: /%s", self.manifest.name, clean)
+
+    def register_disposer(self, fn: Callable) -> None:
+        """Register sync or async cleanup to run when the manager closes."""
+        if not callable(fn):
+            raise ValueError("Plugin disposer must be callable")
+        self._manager._disposers.append((fn, self.manifest.name))
 
     # -- tool dispatch -------------------------------------------------------
 
@@ -1110,6 +1148,8 @@ class PluginManager:
         # ``re.Pattern``, or a constraint dict); ``callback`` is an async
         # function with the slack_bolt signature ``(ack, body, action)``.
         self._slack_action_handlers: List[tuple] = []
+        self._disposers: List[tuple[Callable, str]] = []
+        self._closed = False
 
     # -----------------------------------------------------------------------
     # Public
@@ -1133,6 +1173,9 @@ class PluginManager:
             self._discovered = True
             return
         if force:
+            # Callers performing a hot reload can ``await close()`` first; the
+            # fresh registrations loaded below then belong to a new lifecycle.
+            self._closed = False
             self._plugins.clear()
             self._hooks.clear()
             self._middleware.clear()
@@ -1156,6 +1199,27 @@ class PluginManager:
         except BaseException:
             self._discovered = False
             raise
+
+    async def close(self) -> None:
+        """Run every registered plugin disposer once, isolating failures."""
+        if self._closed:
+            return
+        self._closed = True
+        disposers, self._disposers = self._disposers, []
+        for fn, plugin_name in disposers:
+            try:
+                result = fn()
+                if inspect.isawaitable(result):
+                    await result
+            except Exception as exc:
+                logger.warning(
+                    "Plugin '%s' disposer %s raised: %s",
+                    plugin_name, getattr(fn, "__name__", repr(fn)), exc,
+                )
+
+    async def shutdown(self) -> None:
+        """Alias for :meth:`close` for lifecycle-oriented callers."""
+        await self.close()
 
     def _discover_and_load_inner(self) -> None:
         """The actual discovery sweep — see :meth:`discover_and_load`."""
@@ -1926,6 +1990,19 @@ def get_plugin_command_handler(name: str) -> Optional[Callable]:
     """Return the handler for a plugin-registered slash command, or ``None``."""
     entry = _ensure_plugins_discovered()._plugin_commands.get(name)
     return entry["handler"] if entry else None
+
+
+async def dispatch_plugin_command(
+    handler: Callable,
+    raw_args: str,
+    context: Optional[PluginCommandContext] = None,
+) -> Any:
+    """Dispatch a validated command handler according to its arity."""
+    positional_count = len(inspect.signature(handler).parameters)
+    result = handler(raw_args) if positional_count == 1 else handler(raw_args, context)
+    if inspect.isawaitable(result):
+        return await result
+    return result
 
 
 _PLUGIN_COMMAND_AWAIT_TIMEOUT_SECS = 30.0

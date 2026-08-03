@@ -13,8 +13,10 @@ from hermes_cli.plugins import (
     ENTRY_POINTS_GROUP,
     VALID_HOOKS,
     PluginContext,
+    PluginCommandContext,
     PluginManager,
     PluginManifest,
+    dispatch_plugin_command,
     get_plugin_command_handler,
     get_plugin_commands,
     get_pre_tool_call_block_message,
@@ -1610,6 +1612,53 @@ class TestPluginCommands:
         handler("hello world")
         assert received == ["hello world"]
 
+    @pytest.mark.asyncio
+    async def test_dispatch_supports_legacy_and_context_handlers(self):
+        mgr = PluginManager()
+        ctx = PluginContext(PluginManifest(name="test-plugin"), mgr)
+        received = []
+
+        ctx.register_command("legacy", lambda raw: f"old:{raw}")
+
+        async def contextual(raw, command_context):
+            received.append((raw, command_context))
+            return f"new:{raw}"
+
+        ctx.register_command("contextual", contextual)
+        command_context = PluginCommandContext(
+            source="discord:channel:1",
+            session_id="discord:channel:1",
+            platform="discord",
+            gateway_runner=object(),
+        )
+
+        assert await dispatch_plugin_command(
+            mgr._plugin_commands["legacy"]["handler"], "a", command_context
+        ) == "old:a"
+        assert await dispatch_plugin_command(
+            mgr._plugin_commands["contextual"]["handler"], "b", command_context
+        ) == "new:b"
+        assert received == [("b", command_context)]
+
+    @pytest.mark.parametrize(
+        "handler",
+        [
+            lambda: None,
+            lambda a, b, c: None,
+            lambda a, *, required: None,
+            lambda *args: None,
+        ],
+    )
+    def test_register_command_rejects_invalid_signatures(self, handler, caplog):
+        mgr = PluginManager()
+        ctx = PluginContext(PluginManifest(name="test-plugin"), mgr)
+
+        with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+            ctx.register_command("invalid", handler)
+
+        assert "invalid" not in mgr._plugin_commands
+        assert "one or two positional parameters" in caplog.text
+
     def test_multiple_plugins_register_different_commands(self):
         """Multiple plugins can each register their own commands."""
         mgr = PluginManager()
@@ -1626,6 +1675,26 @@ class TestPluginCommands:
 
 
 class TestPluginCommandResultResolution:
+    @pytest.mark.asyncio
+    async def test_disposers_run_exactly_once_with_exception_isolation(self, caplog):
+        mgr = PluginManager()
+        ctx = PluginContext(PluginManifest(name="test-plugin"), mgr)
+        calls = []
+
+        async def failing():
+            calls.append("failing")
+            raise RuntimeError("dispose boom")
+
+        ctx.register_disposer(failing)
+        ctx.register_disposer(lambda: calls.append("healthy"))
+
+        with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+            await mgr.close()
+            await mgr.shutdown()
+
+        assert calls == ["failing", "healthy"]
+        assert "dispose boom" in caplog.text
+
     def test_returns_sync_values_unchanged(self):
         assert resolve_plugin_command_result("ok") == "ok"
 
