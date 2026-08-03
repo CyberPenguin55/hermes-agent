@@ -485,6 +485,45 @@ async def test_wrong_action_consumes_confirmation_before_state_access(service):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("raw_with_token", [
+    "status confirm={token}",
+    "install home=10 confirm={token}",
+    "install confirm={token} confirm={token}",
+    "install home=not-a-channel confirm={token}",
+    "install confirm={token} '",
+])
+async def test_raw_confirmation_is_consumed_before_parser_rejection_without_state_access(
+    service, raw_with_token,
+):
+    svc, fake = service
+    plan = await svc.execute(
+        "install " + args(), guild_id="7", current_channel_id="10",
+        invoker_user_id="alice",
+    )
+    state_reads = []
+    original_load = svc.manager.load_state
+
+    def observed_load():
+        state_reads.append(True)
+        return original_load()
+
+    svc.manager.load_state = observed_load
+    rejected = await svc.execute(
+        raw_with_token.format(token=plan.token),
+        guild_id="7", current_channel_id="10", invoker_user_id="alice",
+    )
+    replay = await svc.execute(
+        f"install confirm={plan.token}",
+        guild_id="7", current_channel_id="10", invoker_user_id="alice",
+    )
+
+    generic = "Invalid, expired, or mismatched confirmation token"
+    assert rejected.text == replay.text == generic
+    assert not rejected.ok and not replay.ok
+    assert not state_reads and not fake.fetch_calls and not fake.created
+
+
+@pytest.mark.asyncio
 async def test_confirmed_update_fails_closed_when_state_mapping_changed_after_plan(service):
     svc, fake = service
     install_plan = await svc.execute("install " + args(), guild_id="7", current_channel_id="10")

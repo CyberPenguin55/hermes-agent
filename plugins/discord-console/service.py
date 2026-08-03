@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import re
 import secrets
 import time
 from collections import OrderedDict
@@ -55,6 +56,17 @@ _LABELS = {
     "mac_ops": "Mac 运维",
 }
 
+_CONFIRMATION_ERROR = "Invalid, expired, or mismatched confirmation token"
+_RAW_CONFIRMATION = re.compile(r"(?<!\S)confirm=([^\s]+)")
+ConfirmationRecord = tuple[
+    float, tuple[str, tuple[tuple[str, str], ...], str, str]
+]
+
+
+def _raw_confirmation_tokens(raw: str) -> list[str]:
+    """Extract only unambiguous, whitespace-delimited ``confirm=`` words."""
+    return _RAW_CONFIRMATION.findall(raw)
+
 
 def _is_missing(exc: BaseException) -> bool:
     return (
@@ -80,9 +92,7 @@ class ConsoleService:
         self._clock = clock
         self._confirmation_ttl = confirmation_ttl
         self._confirmation_capacity = max(1, confirmation_capacity)
-        self._confirmations: OrderedDict[
-            str, tuple[float, tuple[str, tuple[tuple[str, str], ...], str, str]]
-        ] = OrderedDict()
+        self._confirmations: OrderedDict[str, ConfirmationRecord] = OrderedDict()
         self._mutation_lock = asyncio.Lock()
         self._registrations: list[Any] = []
         self._disposed = False
@@ -128,12 +138,11 @@ class ConsoleService:
         return CommandResult("\n".join(lines), token=token)
 
     def _consume(
-        self, parsed: ParsedCommand, guild_id: str, user_id: str,
-        current_channel_id: str,
+        self, saved: ConfirmationRecord | None, parsed: ParsedCommand,
+        guild_id: str, user_id: str, current_channel_id: str,
     ) -> Mapping[str, str]:
-        saved = self._confirmations.pop(str(parsed.confirmation), None)
         if saved is None:
-            raise CommandError("Invalid, expired, or mismatched confirmation token")
+            raise CommandError(_CONFIRMATION_ERROR)
         expires_at, expected = saved
         expected_action, expected_identity, expected_guild, expected_user = expected
         restored = dict(expected_identity)
@@ -147,25 +156,37 @@ class ConsoleService:
                 str(key): str(value) for key, value in parsed.channels.items()
             } != restored)
         ):
-            raise CommandError("Invalid, expired, or mismatched confirmation token")
+            raise CommandError(_CONFIRMATION_ERROR)
         return restored
 
     async def execute(
         self, raw: str, *, guild_id: str, current_channel_id: str,
         invoker_user_id: str = "",
     ) -> CommandResult:
+        raw_tokens = _raw_confirmation_tokens(raw)
+        if raw_tokens:
+            # Confirmation attempts are one-shot even when parsing fails.  Pop
+            # under the mutation lock before parser or persisted-state access.
+            async with self._mutation_lock:
+                saved = self._confirmations.pop(raw_tokens[0], None)
+                if len(raw_tokens) != 1:
+                    return CommandResult(_CONFIRMATION_ERROR, ok=False)
+                try:
+                    parsed = parse_command(raw, current_channel_id=current_channel_id)
+                    if parsed.confirmation != raw_tokens[0]:
+                        return CommandResult(_CONFIRMATION_ERROR, ok=False)
+                    return await self._execute_mutation(
+                        parsed, str(guild_id), str(invoker_user_id),
+                        str(current_channel_id), saved_confirmation=saved,
+                    )
+                except CommandError:
+                    return CommandResult(_CONFIRMATION_ERROR, ok=False)
         try:
             parsed = parse_command(raw, current_channel_id=current_channel_id)
             if parsed.action == "help":
                 return CommandResult(HELP)
             if parsed.action == "status":
                 return await self.status(str(guild_id))
-            if parsed.confirmation:
-                async with self._mutation_lock:
-                    return await self._execute_mutation(
-                        parsed, str(guild_id), str(invoker_user_id),
-                        str(current_channel_id),
-                    )
             return await self._execute_mutation(
                 parsed, str(guild_id), str(invoker_user_id), str(current_channel_id)
             )
@@ -175,12 +196,14 @@ class ConsoleService:
     async def _execute_mutation(
         self, parsed: ParsedCommand, guild_id: str, invoker_user_id: str,
         current_channel_id: str,
+        *, saved_confirmation: ConfirmationRecord | None = None,
     ) -> CommandResult:
         # Authenticate and consume confirmation attempts before persisted state
         # access so invalid tokens cannot probe state shape or guild ownership.
         if parsed.confirmation:
             channels = self._consume(
-                parsed, guild_id, invoker_user_id, current_channel_id
+                saved_confirmation, parsed, guild_id, invoker_user_id,
+                current_channel_id,
             )
             states = self.manager.load_state()
             if parsed.action in {"update", "repair"}:
