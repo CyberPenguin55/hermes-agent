@@ -22,9 +22,24 @@ import threading
 import time
 from collections import defaultdict
 from contextlib import suppress
+from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Any, Tuple
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _PersistentViewRegistration:
+    """Persistent-view specification plus concrete installed instances."""
+
+    view_factory: Callable
+    message_id: Any
+    custom_id_prefix: str
+    _active: list[tuple[Any, Any]] = field(default_factory=list)
+
+    @property
+    def active_views(self) -> list[Any]:
+        return [view for _client, view in self._active]
 
 
 class _Snowflake:
@@ -713,6 +728,48 @@ def _read_dm_role_auth_guild() -> Optional[int]:
     return guild_id if guild_id > 0 else None
 
 
+class _DiscordConsoleCapability:
+    """Narrow Discord console API boundary for in-process plugins."""
+
+    def __init__(self, adapter: Any) -> None:
+        self._adapter = adapter
+
+    @property
+    def bot_user_id(self) -> str:
+        return self._adapter.bot_user_id
+
+    async def fetch_message(self, guild_id, channel_id, message_id):
+        return await self._adapter.fetch_console_message(guild_id, channel_id, message_id)
+
+    async def find_console_message(self, guild_id, channel_id, custom_id_prefix):
+        return await self._adapter.find_console_message(guild_id, channel_id, custom_id_prefix)
+
+    async def edit_message(self, message, payload):
+        return await self._adapter.edit_console_message(message, payload)
+
+    async def create_message(self, guild_id, channel_id, payload):
+        return await self._adapter.create_console_message(guild_id, channel_id, payload)
+
+    async def pin_message(self, message):
+        return await self._adapter.pin_console_message(message)
+
+    def register_persistent_view(self, view_factory, *, message_id, custom_id_prefix):
+        return self._adapter.register_persistent_view(
+            view_factory, message_id=message_id, custom_id_prefix=custom_id_prefix
+        )
+
+    def unregister_persistent_view(self, registration):
+        return self._adapter.unregister_persistent_view(registration)
+
+    async def action_handler(self, interaction, console_type, action):
+        from importlib import import_module
+
+        router = import_module("plugins.discord-console.actions").ConsoleActionRouter(
+            self._adapter
+        )
+        await router(interaction, console_type, action)
+
+
 class DiscordAdapter(BasePlatformAdapter):
     """
     Discord bot adapter.
@@ -779,7 +836,7 @@ class DiscordAdapter(BasePlatformAdapter):
         self._bot_task: Optional[asyncio.Task] = None
         self._post_connect_task: Optional[asyncio.Task] = None
         # Factories for discord.py persistent views restored after reconnect.
-        self._persistent_view_registrations: List[Tuple[Callable, Any, str]] = []
+        self._persistent_view_registrations: List[_PersistentViewRegistration] = []
         # True while disconnect() is intentionally closing discord.py. The
         # bot task's done callback uses this to distinguish an operator/service
         # shutdown from a runtime websocket crash.
@@ -1371,7 +1428,9 @@ class DiscordAdapter(BasePlatformAdapter):
         custom_id_prefix: str,
     ) -> Any:
         """Register a minimal factory for a reconnect-safe Discord view."""
-        registration = (view_factory, message_id, custom_id_prefix)
+        registration = _PersistentViewRegistration(
+            view_factory, message_id, custom_id_prefix
+        )
         self._persistent_view_registrations.append(registration)
         if self._client and self._ready_event.is_set():
             try:
@@ -1383,9 +1442,16 @@ class DiscordAdapter(BasePlatformAdapter):
         return registration
 
     def unregister_persistent_view(self, registration: Any) -> None:
-        """Remove a registration owned by a disposed plugin, if still present."""
+        """Remove a registration and deactivate every installed view."""
         with suppress(ValueError):
             self._persistent_view_registrations.remove(registration)
+        for _client, view in list(getattr(registration, "_active", ())):
+            try:
+                view.stop()
+            except Exception:
+                logger.warning("[%s] Failed to stop persistent view", self.name, exc_info=True)
+        if hasattr(registration, "_active"):
+            registration._active.clear()
 
     @property
     def bot_user_id(self) -> str:
@@ -1402,6 +1468,33 @@ class DiscordAdapter(BasePlatformAdapter):
         if str(getattr(getattr(channel, "guild", None), "id", "")) != str(guild_id):
             raise ValueError("channel does not belong to the requested guild")
         return await channel.fetch_message(int(message_id))
+
+    async def find_console_message(
+        self, guild_id: str, channel_id: str, custom_id_prefix: str
+    ) -> Any:
+        """Find, but never create, a recent bot-owned console message."""
+        if not self._client:
+            raise RuntimeError("Discord is not connected")
+        channel = self._client.get_channel(int(channel_id))
+        if channel is None:
+            channel = await self._client.fetch_channel(int(channel_id))
+        if str(getattr(getattr(channel, "guild", None), "id", "")) != str(guild_id):
+            raise ValueError("channel does not belong to the requested guild")
+        bot_id = self.bot_user_id
+
+        def custom_ids(components):
+            for component in components or ():
+                custom_id = getattr(component, "custom_id", None)
+                if isinstance(custom_id, str):
+                    yield custom_id
+                yield from custom_ids(getattr(component, "children", ()))
+
+        async for message in channel.history(limit=50):
+            if str(getattr(getattr(message, "author", None), "id", "")) != bot_id:
+                continue
+            if any(value.startswith(custom_id_prefix) for value in custom_ids(message.components)):
+                return message
+        return None
 
     async def create_console_message(self, guild_id: str, channel_id: str, payload: Any) -> Any:
         """Create one explicitly confirmed console message."""
@@ -1423,31 +1516,17 @@ class DiscordAdapter(BasePlatformAdapter):
         await message.pin(reason="Hermes Discord console management")
 
     def discord_console_capability(self) -> Any:
-        """Return a narrow management facade that does not expose this adapter/client."""
-        adapter = self
-
-        class _ConsoleCapability:
-            @property
-            def bot_user_id(self) -> str:
-                return adapter.bot_user_id
-
-            fetch_message = staticmethod(adapter.fetch_console_message)
-            edit_message = staticmethod(adapter.edit_console_message)
-            create_message = staticmethod(adapter.create_console_message)
-            pin_message = staticmethod(adapter.pin_console_message)
-            register_persistent_view = staticmethod(adapter.register_persistent_view)
-            unregister_persistent_view = staticmethod(adapter.unregister_persistent_view)
-
-            async def action_handler(self, interaction, console_type, action):
-                from importlib import import_module
-                router = import_module("plugins.discord-console.actions").ConsoleActionRouter(adapter)
-                await router(interaction, console_type, action)
-
-        return _ConsoleCapability()
+        """Return a narrow API boundary (not a same-process security sandbox)."""
+        return _DiscordConsoleCapability(self)
 
     def _add_persistent_view_registration(self, registration: Any) -> None:
-        view_factory, message_id, custom_id_prefix = registration
-        view = view_factory()
+        if any(client is self._client for client, _view in registration._active):
+            return
+        for client, old_view in list(registration._active):
+            if client is not self._client:
+                old_view.stop()
+                registration._active.remove((client, old_view))
+        view = registration.view_factory()
         if getattr(view, "timeout", object()) is not None:
             raise ValueError("timeout must be None")
         children = list(getattr(view, "children", ()))
@@ -1458,7 +1537,7 @@ class DiscordAdapter(BasePlatformAdapter):
                 and (
                     not isinstance(child.custom_id, str)
                     or not child.custom_id
-                    or not child.custom_id.startswith(custom_id_prefix)
+                    or not child.custom_id.startswith(registration.custom_id_prefix)
                 )
             )
             for child in children
@@ -1466,20 +1545,19 @@ class DiscordAdapter(BasePlatformAdapter):
             raise ValueError(
                 "every callback component must be persistent and have an explicit custom_id with the registered prefix"
             )
-        self._client.add_view(view, message_id=int(message_id))
+        self._client.add_view(view, message_id=int(registration.message_id))
+        registration._active.append((self._client, view))
 
     async def _register_persistent_views(self) -> None:
         if not self._client:
             return
-        for view_factory, message_id, custom_id_prefix in self._persistent_view_registrations:
+        for registration in self._persistent_view_registrations:
             try:
-                self._add_persistent_view_registration(
-                    (view_factory, message_id, custom_id_prefix)
-                )
+                self._add_persistent_view_registration(registration)
             except Exception as exc:
                 logger.warning(
                     "[%s] Failed to register persistent view for message %s: %s",
-                    self.name, message_id, exc,
+                    self.name, registration.message_id, exc,
                 )
 
     async def _run_post_connect_initialization(self) -> None:

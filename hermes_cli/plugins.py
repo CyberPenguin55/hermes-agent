@@ -157,6 +157,9 @@ VALID_HOOKS: Set[str] = {
     # available. Concrete gateway plugins use this to restore registrations.
     # Kwargs: gateway: GatewayRunner.
     "gateway_startup",
+    # One concrete adapter is ready, initially or after replacement.
+    # Kwargs: platform: Platform, gateway: GatewayRunner.
+    "platform_ready",
     # Approval lifecycle hooks. Fired by tools/approval.py when a dangerous
     # command needs user approval -- fires BOTH for CLI-interactive prompts
     # and for gateway/ACP approvals (Telegram, Discord, Slack, TUI, etc.).
@@ -1192,6 +1195,7 @@ class PluginManager:
             self._plugin_skills.clear()
             self._aux_tasks.clear()
             self._slack_action_handlers.clear()
+            self._disposers.clear()
             self._context_engine = None
         # Set the flag up front as a re-entrancy guard (a plugin's register()
         # can transitively trigger discovery again), but reset it if the sweep
@@ -1206,13 +1210,16 @@ class PluginManager:
             self._discovered = False
             raise
 
+    def start_lifecycle(self) -> None:
+        """Arm one new host lifecycle while retaining plugin registrations."""
+        self._closed = False
+
     async def close(self) -> None:
-        """Run every registered plugin disposer once, isolating failures."""
+        """Run every registered plugin disposer once per armed lifecycle."""
         if self._closed:
             return
         self._closed = True
-        disposers, self._disposers = self._disposers, []
-        for fn, plugin_name in disposers:
+        for fn, plugin_name in list(self._disposers):
             try:
                 result = fn()
                 if inspect.isawaitable(result):

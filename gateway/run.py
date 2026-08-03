@@ -5248,6 +5248,11 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
         """
         logger.info("Starting Hermes Gateway...")
         try:
+            from hermes_cli.plugins import get_plugin_manager
+            get_plugin_manager().start_lifecycle()
+        except Exception:
+            logger.warning("Failed to arm plugin lifecycle", exc_info=True)
+        try:
             self._gateway_loop = asyncio.get_running_loop()
         except RuntimeError:
             self._gateway_loop = None
@@ -5677,7 +5682,10 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
 
         try:
             from hermes_cli.plugins import get_plugin_manager
-            await get_plugin_manager().invoke_hook_async("gateway_startup", gateway=self)
+            manager = get_plugin_manager()
+            await manager.invoke_hook_async("gateway_startup", gateway=self)
+            for platform in tuple(self.adapters):
+                await self._notify_platform_ready(platform)
         except Exception:
             logger.warning("gateway_startup plugin hook failed", exc_info=True)
 
@@ -6348,6 +6356,7 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
                             error_message=None,
                         )
                         logger.info("✓ %s reconnected successfully", platform.value)
+                        await self._notify_platform_ready(platform)
 
                         # Rebuild channel directory with the new adapter
                         try:
@@ -6453,6 +6462,19 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
                 if not self._running:
                     return
                 await asyncio.sleep(1)
+
+    async def _notify_platform_ready(self, platform: Platform) -> None:
+        """Notify plugins that one specific platform capability is available."""
+        try:
+            from hermes_cli.plugins import get_plugin_manager
+
+            await get_plugin_manager().invoke_hook_async(
+                "platform_ready", platform=platform, gateway=self
+            )
+        except Exception:
+            logger.warning(
+                "%s platform_ready plugin hook failed", platform.value, exc_info=True
+            )
 
     async def stop(
         self,

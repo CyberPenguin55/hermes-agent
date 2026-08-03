@@ -71,7 +71,9 @@ class _Runtime:
             return None
         return adapter.discord_console_capability()
 
-    async def startup(self, *, gateway: Any, **_: Any) -> None:
+    async def startup(self, *, gateway: Any, platform: Any = None, **_: Any) -> None:
+        if platform is not None and getattr(platform, "value", platform) != "discord":
+            return
         capability = self.capability(gateway)
         if capability is None or not capability.bot_user_id:
             return
@@ -116,5 +118,5 @@ def register(ctx) -> None:
         description="Install, update, inspect, or repair persistent Discord consoles",
         args_hint="install|update|status|repair",
     )
-    ctx.register_hook("gateway_startup", runtime.startup)
+    ctx.register_hook("platform_ready", runtime.startup)
     ctx.register_disposer(runtime.dispose)

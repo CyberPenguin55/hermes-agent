@@ -152,6 +152,21 @@ class TestPluginDiscovery:
         assert calls == [("hook", "runner"), ("dispose", None)]
         assert "boom" in caplog.text
 
+    @pytest.mark.asyncio
+    async def test_disposers_run_exactly_once_in_each_started_lifecycle(self):
+        mgr = PluginManager()
+        calls = []
+        mgr._disposers = [(lambda: calls.append("dispose"), "plugin")]
+
+        mgr.start_lifecycle()
+        await mgr.close()
+        await mgr.close()
+        mgr.start_lifecycle()
+        await mgr.close()
+        await mgr.close()
+
+        assert calls == ["dispose", "dispose"]
+
     def test_plugin_can_register_and_invoke_middleware(self, tmp_path, monkeypatch):
         plugins_dir = tmp_path / "hermes_test" / "plugins"
         _make_plugin_dir(

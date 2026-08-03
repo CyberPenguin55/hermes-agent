@@ -218,6 +218,34 @@ class TestPlatformReconnectWatcher:
         assert Platform.TELEGRAM in runner.adapters
 
     @pytest.mark.asyncio
+    async def test_reconnect_notifies_only_recovered_platform_ready(self):
+        runner = _make_runner()
+        runner._sync_voice_mode_state_to_adapter = MagicMock()
+        runner._notify_platform_ready = AsyncMock()
+        runner._failed_platforms[Platform.DISCORD] = {
+            "config": PlatformConfig(enabled=True, token="test"),
+            "attempts": 1,
+            "next_retry": time.monotonic() - 1,
+        }
+        adapter = StubAdapter(platform=Platform.DISCORD)
+        real_sleep = asyncio.sleep
+        calls = 0
+
+        async def fake_sleep(_seconds):
+            nonlocal calls
+            calls += 1
+            if calls > 1:
+                runner._running = False
+            await real_sleep(0)
+
+        with patch.object(runner, "_create_adapter", return_value=adapter), patch(
+            "asyncio.sleep", side_effect=fake_sleep
+        ):
+            await runner._platform_reconnect_watcher()
+
+        runner._notify_platform_ready.assert_awaited_once_with(Platform.DISCORD)
+
+    @pytest.mark.asyncio
     async def test_reconnect_retries_resume_pending_for_platform(self):
         """A successful reconnect retries the startup auto-resume scoped to
         that platform.
