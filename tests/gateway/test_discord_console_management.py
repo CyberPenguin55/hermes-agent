@@ -1,6 +1,7 @@
 """End-to-end management workflows using a narrow fake Discord capability."""
 from __future__ import annotations
 
+import asyncio
 import importlib
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,11 +23,12 @@ class NotFound(Exception):
 
 
 class Message:
-    def __init__(self, message_id, channel_id, author_id="bot", *, pinned=False):
+    def __init__(self, message_id, channel_id, author_id="bot", *, pinned=False, custom_ids=()):
         self.id = str(message_id)
         self.channel_id = str(channel_id)
         self.author = SimpleNamespace(id=author_id)
         self.pinned = pinned
+        self.custom_ids = tuple(custom_ids)
 
 
 class FakeDiscordConsole:
@@ -43,6 +45,25 @@ class FakeDiscordConsole:
         self.fail_edit = set()
         self.fail_pin = set()
         self.fail_register = set()
+        self.fail_find = set()
+
+    @staticmethod
+    def _custom_ids(payload):
+        return tuple(
+            str(item.custom_id) for item in payload.view.children
+            if getattr(item, "custom_id", None)
+        )
+
+    async def find_console_message(self, guild_id, channel_id, custom_id_prefix):
+        channel_id = str(channel_id)
+        if channel_id in self.fail_find:
+            raise RuntimeError("find failed")
+        for (candidate_channel, _), message in self.messages.items():
+            if candidate_channel == channel_id and any(
+                custom_id.startswith(custom_id_prefix) for custom_id in message.custom_ids
+            ):
+                return message
+        return None
 
     async def fetch_message(self, guild_id, channel_id, message_id):
         key = (str(channel_id), str(message_id))
@@ -53,10 +74,14 @@ class FakeDiscordConsole:
         return self.messages[key]
 
     async def create_message(self, guild_id, channel_id, payload):
+        await asyncio.sleep(0)
         channel_id = str(channel_id)
         if channel_id in self.fail_create:
             raise RuntimeError("create failed")
-        message = Message(len(self.created) + 100, channel_id)
+        message = Message(
+            len(self.created) + 100, channel_id,
+            custom_ids=self._custom_ids(payload),
+        )
         self.messages[(channel_id, message.id)] = message
         self.created.append((str(guild_id), channel_id, payload))
         return message
@@ -65,6 +90,7 @@ class FakeDiscordConsole:
         if message.id in self.fail_edit:
             raise RuntimeError("edit failed")
         self.edited.append((message.id, payload))
+        message.custom_ids = self._custom_ids(payload)
         return message
 
     async def pin_message(self, message):
@@ -315,3 +341,103 @@ async def test_restore_reconciles_owned_then_registers_only_successes_with_item_
     assert results["mac_ops"].reason == "registration-failed"
     assert not fake.views and len(fake.created) == created
     assert [message_id for message_id, _ in fake.edited] == [registration_failed.message_id]
+
+
+@pytest.mark.asyncio
+async def test_confirmation_ttl_capacity_and_first_attempt_consumption(tmp_path):
+    now = [100.0]
+    fake = FakeDiscordConsole()
+    svc = ConsoleService(fake, state_path=tmp_path / "state.json", clock=lambda: now[0], confirmation_ttl=900, confirmation_capacity=2)
+    first = await svc.execute("install " + args(), guild_id="7", current_channel_id="10", invoker_user_id="alice")
+    second = await svc.execute("install " + args(), guild_id="7", current_channel_id="10", invoker_user_id="alice")
+    third = await svc.execute("install " + args(), guild_id="7", current_channel_id="10", invoker_user_id="alice")
+    assert not (await svc.execute("install " + args(first.token), guild_id="7", current_channel_id="10", invoker_user_id="alice")).ok
+    assert not (await svc.execute("install " + args(second.token), guild_id="7", current_channel_id="10", invoker_user_id="bob")).ok
+    assert not (await svc.execute("install " + args(second.token), guild_id="7", current_channel_id="10", invoker_user_id="alice")).ok
+    now[0] += 901
+    assert not (await svc.execute("install " + args(third.token), guild_id="7", current_channel_id="10", invoker_user_id="alice")).ok
+    assert not (await svc.execute("install " + args(third.token), guild_id="7", current_channel_id="10", invoker_user_id="alice")).ok
+    assert not fake.created
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["install", "update", "repair"])
+async def test_mutations_fail_closed_globally_on_any_cross_guild_state(service, action):
+    svc, fake = service
+    plan = await svc.execute("install " + args(), guild_id="7", current_channel_id="10")
+    await svc.execute("install " + args(plan.token), guild_id="7", current_channel_id="10")
+    states = svc.manager.load_state()
+    old = states["home"]
+    states["home"] = ConsoleState("8", old.channel_id, old.message_id, old.schema_version, old.layout_hash, old.console_type)
+    svc.manager.write_state(states)
+    fake.created.clear(); fake.edited.clear(); fake.pinned.clear()
+    raw = "install " + args() if action == "install" else action
+    plan = await svc.execute(raw, guild_id="7", current_channel_id="10")
+    result = await svc.execute(raw + f" confirm={plan.token}", guild_id="7", current_channel_id="10")
+    assert not result.ok and "guild-mismatch" in result.text
+    assert not fake.created and not fake.edited and not fake.pinned
+
+
+@pytest.mark.asyncio
+async def test_concurrent_confirmed_installs_are_serialized_without_duplicate_create(service):
+    svc, fake = service
+    one = await svc.execute("install " + args(), guild_id="7", current_channel_id="10", invoker_user_id="one")
+    two = await svc.execute("install " + args(), guild_id="7", current_channel_id="10", invoker_user_id="two")
+    results = await asyncio.gather(
+        svc.execute("install " + args(one.token), guild_id="7", current_channel_id="10", invoker_user_id="one"),
+        svc.execute("install " + args(two.token), guild_id="7", current_channel_id="10", invoker_user_id="two"),
+    )
+    assert all(result.ok for result in results)
+    assert len(fake.created) == 4
+
+
+@pytest.mark.asyncio
+async def test_concurrent_confirmed_repairs_are_serialized_without_duplicate_create(service):
+    svc, fake = service
+    plan = await svc.execute("install " + args(), guild_id="7", current_channel_id="10")
+    await svc.execute("install " + args(plan.token), guild_id="7", current_channel_id="10")
+    old = svc.manager.load_state()["home"]
+    del fake.messages[(old.channel_id, old.message_id)]
+    one = await svc.execute("repair", guild_id="7", current_channel_id="10", invoker_user_id="one")
+    two = await svc.execute("repair", guild_id="7", current_channel_id="10", invoker_user_id="two")
+    results = await asyncio.gather(
+        svc.execute(f"repair confirm={one.token}", guild_id="7", current_channel_id="10", invoker_user_id="one"),
+        svc.execute(f"repair confirm={two.token}", guild_id="7", current_channel_id="10", invoker_user_id="two"),
+    )
+    assert all(result.ok for result in results)
+    assert len(fake.created) == 5
+
+
+@pytest.mark.asyncio
+async def test_state_write_failure_is_explicit_and_restart_finds_and_reuses_messages(tmp_path):
+    fake = FakeDiscordConsole()
+    state_path = tmp_path / "state.json"
+    svc = ConsoleService(fake, state_path=state_path)
+    original = svc.manager.update_state
+    calls = 0
+    def fail_first(updater):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("disk full")
+        return original(updater)
+    svc.manager.update_state = fail_first
+    plan = await svc.execute("install " + args(), guild_id="7", current_channel_id="10")
+    first = await svc.execute("install " + args(plan.token), guild_id="7", current_channel_id="10")
+    assert not first.ok and "failed/state-write" in first.text
+    assert len(fake.created) == 4 and not state_path.exists()
+    restarted = ConsoleService(fake, state_path=state_path)
+    plan = await restarted.execute("install " + args(), guild_id="7", current_channel_id="10")
+    retry = await restarted.execute("install " + args(plan.token), guild_id="7", current_channel_id="10")
+    assert retry.ok and len(fake.created) == 4
+    assert len(fake.edited) == 4 and set(restarted.manager.load_state()) == set(TARGETS)
+
+
+@pytest.mark.asyncio
+async def test_find_failure_fails_closed_without_create(service):
+    svc, fake = service
+    fake.fail_find.add("10")
+    plan = await svc.execute("install " + args(), guild_id="7", current_channel_id="10")
+    result = await svc.execute("install " + args(plan.token), guild_id="7", current_channel_id="10")
+    assert not result.ok and "home: failed/find-failed" in result.text
+    assert all(channel != "10" for _, channel, _ in fake.created)

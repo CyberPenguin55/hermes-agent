@@ -6,8 +6,11 @@ state changes are merged in one atomic write.
 """
 from __future__ import annotations
 
+import asyncio
 import inspect
 import secrets
+import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Protocol
@@ -24,6 +27,9 @@ class DiscordConsoleCapability(Protocol):
     async def fetch_message(self, guild_id: str, channel_id: str, message_id: str) -> Any: ...
     async def edit_message(self, message: Any, payload: Any) -> Any: ...
     async def create_message(self, guild_id: str, channel_id: str, payload: Any) -> Any: ...
+    async def find_console_message(
+        self, guild_id: str, channel_id: str, custom_id_prefix: str
+    ) -> Any | None: ...
     async def pin_message(self, message: Any) -> None: ...
     def register_persistent_view(self, factory, *, message_id: str, custom_id_prefix: str) -> Any: ...
     def unregister_persistent_view(self, registration: Any) -> Any: ...
@@ -59,7 +65,11 @@ def _is_missing(exc: BaseException) -> bool:
 
 
 class ConsoleService:
-    def __init__(self, capability: DiscordConsoleCapability, *, state_path: Path | None = None):
+    def __init__(
+        self, capability: DiscordConsoleCapability, *, state_path: Path | None = None,
+        clock=time.monotonic, confirmation_ttl: float = 15 * 60,
+        confirmation_capacity: int = 128,
+    ):
         self.capability = capability
         self.manager = ConsoleManager(
             state_path=state_path,
@@ -67,7 +77,13 @@ class ConsoleService:
             fetch_message=capability.fetch_message,
             edit_message=capability.edit_message,
         )
-        self._confirmations: dict[str, tuple[str, tuple[tuple[str, str], ...], str, str]] = {}
+        self._clock = clock
+        self._confirmation_ttl = confirmation_ttl
+        self._confirmation_capacity = max(1, confirmation_capacity)
+        self._confirmations: OrderedDict[
+            str, tuple[float, tuple[str, tuple[tuple[str, str], ...], str, str]]
+        ] = OrderedDict()
+        self._mutation_lock = asyncio.Lock()
         self._registrations: list[Any] = []
         self._disposed = False
 
@@ -99,7 +115,13 @@ class ConsoleService:
     def _plan(self, action: str, channels: Mapping[str, str], guild_id: str, user_id: str) -> CommandResult:
         identity = tuple((key, str(channels[key])) for key in CONSOLE_LAYOUTS)
         token = secrets.token_urlsafe(18)
-        self._confirmations[token] = (action, identity, str(guild_id), str(user_id))
+        now = self._clock()
+        self._confirmations[token] = (
+            now + self._confirmation_ttl,
+            (str(action), identity, str(guild_id), str(user_id)),
+        )
+        while len(self._confirmations) > self._confirmation_capacity:
+            self._confirmations.popitem(last=False)
         lines = [f"{action.upper()} plan — no Discord messages have been changed:"]
         lines.extend(f"- {_LABELS[key]} → <#{channel_id}>" for key, channel_id in identity)
         lines.append(f"Confirm this exact per-target checklist with `/console {action} confirm={token}`")
@@ -108,9 +130,16 @@ class ConsoleService:
     def _consume(self, parsed: ParsedCommand, channels: Mapping[str, str], guild_id: str, user_id: str) -> bool:
         if not parsed.confirmation:
             return False
-        expected = self._confirmations.pop(parsed.confirmation, None)
-        actual = (parsed.action, tuple((key, str(channels[key])) for key in CONSOLE_LAYOUTS), str(guild_id), str(user_id))
-        if expected is None or not secrets.compare_digest(repr(expected), repr(actual)):
+        saved = self._confirmations.pop(str(parsed.confirmation), None)
+        actual = (
+            str(parsed.action),
+            tuple((str(key), str(channels[key])) for key in CONSOLE_LAYOUTS),
+            str(guild_id), str(user_id),
+        )
+        if saved is None:
+            raise CommandError("Invalid, expired, or mismatched confirmation token")
+        expires_at, expected = saved
+        if self._clock() > expires_at or expected != actual:
             raise CommandError("Invalid, expired, or mismatched confirmation token")
         return True
 
@@ -124,27 +153,42 @@ class ConsoleService:
                 return CommandResult(HELP)
             if parsed.action == "status":
                 return await self.status(str(guild_id))
-
-            states = self.manager.load_state()
-            if parsed.action == "install":
-                channels = parsed.channels
-            else:
-                if set(states) != set(CONSOLE_LAYOUTS):
-                    return CommandResult(
-                        f"{parsed.action} requires four tracked consoles; run /console install first.",
-                        ok=False,
+            if parsed.confirmation:
+                async with self._mutation_lock:
+                    return await self._execute_mutation(
+                        parsed, str(guild_id), str(invoker_user_id)
                     )
-                channels = {key: states[key].channel_id for key in CONSOLE_LAYOUTS}
-
-            if not self._consume(parsed, channels, str(guild_id), str(invoker_user_id)):
-                return self._plan(parsed.action, channels, str(guild_id), str(invoker_user_id))
-            if parsed.action == "install":
-                return await self.install(channels, str(guild_id))
-            if parsed.action == "update":
-                return await self.update(channels, str(guild_id))
-            return await self.repair(channels, str(guild_id))
+            return await self._execute_mutation(parsed, str(guild_id), str(invoker_user_id))
         except CommandError as exc:
             return CommandResult(str(exc), ok=False)
+
+    async def _execute_mutation(
+        self, parsed: ParsedCommand, guild_id: str, invoker_user_id: str,
+    ) -> CommandResult:
+        states = self.manager.load_state()
+        foreign = [key for key, state in states.items() if state.guild_id != guild_id]
+        if foreign:
+            return CommandResult(
+                "\n".join(f"{key}: failed/guild-mismatch" for key in foreign),
+                ok=False,
+            )
+        if parsed.action == "install":
+            channels = parsed.channels
+        else:
+            if set(states) != set(CONSOLE_LAYOUTS):
+                return CommandResult(
+                    f"{parsed.action} requires four tracked consoles; run /console install first.",
+                    ok=False,
+                )
+            channels = {key: states[key].channel_id for key in CONSOLE_LAYOUTS}
+
+        if not self._consume(parsed, channels, guild_id, invoker_user_id):
+            return self._plan(parsed.action, channels, guild_id, invoker_user_id)
+        if parsed.action == "install":
+            return await self.install(channels, guild_id)
+        if parsed.action == "update":
+            return await self.update(channels, guild_id)
+        return await self.repair(channels, guild_id)
 
     async def _fetch_owned(self, state: ConsoleState) -> tuple[Any | None, str]:
         try:
@@ -153,6 +197,22 @@ class ConsoleService:
             )
         except Exception as exc:
             return (None, "missing" if _is_missing(exc) else "fetch-failed")
+        if message is None:
+            return None, "missing"
+        author_id = getattr(getattr(message, "author", None), "id", None)
+        if author_id is None or str(author_id) != str(self.capability.bot_user_id):
+            return None, "wrong-author"
+        return message, "ok"
+
+    async def _find_owned(
+        self, guild_id: str, channel_id: str, console_type: str,
+    ) -> tuple[Any | None, str]:
+        try:
+            message = await self.capability.find_console_message(
+                str(guild_id), str(channel_id), f"dc:{console_type}:"
+            )
+        except Exception:
+            return None, "find-failed"
         if message is None:
             return None, "missing"
         author_id = getattr(getattr(message, "author", None), "id", None)
@@ -216,14 +276,29 @@ class ConsoleService:
                 # Missing tracked messages are intentionally not recreated by install.
                 lines.append(f"{console_type}: stale/{reason}; use repair")
                 continue
-            try:
-                rendered = self._render(console_type, channels, guild_id)
-                message = await self.capability.create_message(
-                    guild_id, str(channels[console_type]), rendered.payload
-                )
-            except Exception:
-                lines.append(f"{console_type}: failed/create-failed")
+            rendered = self._render(console_type, channels, guild_id)
+            message, find_reason = await self._find_owned(
+                guild_id, str(channels[console_type]), console_type
+            )
+            if find_reason not in {"ok", "missing"}:
+                lines.append(f"{console_type}: failed/{find_reason}")
                 continue
+            if find_reason == "ok":
+                try:
+                    await self.capability.edit_message(message, rendered.payload)
+                except Exception:
+                    lines.append(f"{console_type}: failed/edit-failed")
+                    continue
+                outcome = "reused+pinned"
+            else:
+                try:
+                    message = await self.capability.create_message(
+                        guild_id, str(channels[console_type]), rendered.payload
+                    )
+                except Exception:
+                    lines.append(f"{console_type}: failed/create-failed")
+                    continue
+                outcome = "installed+pinned"
             updates[console_type] = ConsoleState(
                 guild_id, str(channels[console_type]), str(message.id), 1,
                 self._digest(console_type, channels, guild_id), console_type,
@@ -231,16 +306,22 @@ class ConsoleService:
             if not await self._ensure_pinned(message):
                 lines.append(f"{console_type}: created/failed-pin (tracked for safe retry)")
             else:
-                lines.append(f"{console_type}: installed+pinned")
+                lines.append(f"{console_type}: {outcome}")
         if updates:
-            self.manager.update_state(lambda current: {**current, **updates})
+            try:
+                self.manager.update_state(lambda current: {**current, **updates})
+            except Exception:
+                lines.append("state: failed/state-write")
         return CommandResult("\n".join(lines), ok=all("failed" not in line and "stale" not in line for line in lines))
 
     async def update(self, channels: Mapping[str, str], guild_id: str) -> CommandResult:
         async def render(console_type: str, layout: ConsoleLayout) -> RenderedConsole:
             return self._render(console_type, channels, guild_id)
 
-        results = await self.manager.upsert(CONSOLE_LAYOUTS, render)
+        try:
+            results = await self.manager.upsert(CONSOLE_LAYOUTS, render)
+        except Exception:
+            return CommandResult("state: failed/state-write", ok=False)
         lines = []
         for key, result in results.items():
             status = "failed" if result.reason == "wrong-author" else result.status
@@ -268,14 +349,27 @@ class ConsoleService:
             if reason == "fetch-failed":
                 lines.append(f"{console_type}: failed/fetch-failed")
                 continue
-            try:
-                rendered = self._render(console_type, channels, guild_id)
-                message = await self.capability.create_message(
-                    guild_id, old.channel_id, rendered.payload
-                )
-            except Exception:
-                lines.append(f"{console_type}: failed/create-failed")
+            rendered = self._render(console_type, channels, guild_id)
+            message, find_reason = await self._find_owned(
+                guild_id, old.channel_id, console_type
+            )
+            if find_reason not in {"ok", "missing"}:
+                lines.append(f"{console_type}: failed/{find_reason}")
                 continue
+            if find_reason == "ok":
+                try:
+                    await self.capability.edit_message(message, rendered.payload)
+                except Exception:
+                    lines.append(f"{console_type}: failed/edit-failed")
+                    continue
+            else:
+                try:
+                    message = await self.capability.create_message(
+                        guild_id, old.channel_id, rendered.payload
+                    )
+                except Exception:
+                    lines.append(f"{console_type}: failed/create-failed")
+                    continue
             updates[console_type] = ConsoleState(
                 guild_id, old.channel_id, str(message.id), old.schema_version,
                 self._digest(console_type, channels, guild_id), console_type,
@@ -285,7 +379,10 @@ class ConsoleService:
             else:
                 lines.append(f"{console_type}: repaired")
         if updates:
-            self.manager.update_state(lambda current: {**current, **updates})
+            try:
+                self.manager.update_state(lambda current: {**current, **updates})
+            except Exception:
+                lines.append("state: failed/state-write")
         return CommandResult("\n".join(lines), ok=all("failed" not in line for line in lines))
 
     async def status(self, guild_id: str) -> CommandResult:

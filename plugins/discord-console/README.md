@@ -15,11 +15,16 @@ explicit mapping:
 
 The first invocation is read-only. It prints a four-item checklist and a
 single-use token bound to the invoking user, exact action, guild, and mapping.
-Any confirmation attempt consumes the token, including a mismatched attempt.
-Re-run the printed command with `confirm=<token>` to mutate Discord. Each target
+Tokens expire after 15 minutes and the bounded token cache evicts its oldest
+entry when full. Any confirmation attempt consumes the token, including an
+expired or mismatched attempt. Re-run the printed command with `confirm=<token>`
+to mutate Discord. Confirmed management transactions are serialized within a
+service instance; `status` remains readable while one is running. Each target
 is independently created and pinned; successful state entries are atomically
 merged, while failed entries retain their old state. A repeated install edits
-owned, tracked messages and never duplicates them. If any requested mapping
+owned, tracked messages and never duplicates them. If any persisted entry is
+for another guild, every mutation fails closed globally without Discord or
+state side effects. If any requested mapping
 changes a tracked guild/channel identity, the whole install fails closed with
 `channel-mismatch`: it performs no edits and does not change state. `repair`
 never migrates channels; a future dedicated migration command would be needed.
@@ -44,6 +49,11 @@ message is registered but reported as `pin-pending`, rather than fully healthy.
 Missing, foreign-authored, fetch-failed, edit-failed, or registration-failed
 entries are isolated and never created at startup.
 
-The service receives a narrow Discord capability (`fetch`, `edit`, `create`,
-`pin`, persistent-view register/unregister, and bot identity). It cannot access
-the Discord client.
+The service receives a narrow Discord capability (`fetch`, `find`, `edit`,
+`create`, `pin`, persistent-view register/unregister, and bot identity). Before
+creating an untracked or missing console, install/repair use `find` with that
+console's stable custom-ID prefix. An owned match is edited, pinned, and
+persisted instead, so a retry after a state-write failure is durable across
+service restarts. A failed lookup fails closed and never creates. State-write
+failures are reported as `failed/state-write`, never as success. The service
+cannot access the Discord client.
