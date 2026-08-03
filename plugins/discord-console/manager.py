@@ -10,6 +10,8 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import threading
+import weakref
 from dataclasses import asdict, dataclass, is_dataclass, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping, Optional, TypeAlias
@@ -82,6 +84,30 @@ class RenderedConsole:
 RenderPayload: TypeAlias = Callable[
     [str, Any], RenderedConsole | Awaitable[RenderedConsole]
 ]
+StateUpdater: TypeAlias = Callable[
+    [dict[str, ConsoleState]], Mapping[str, ConsoleState]
+]
+
+
+class _PathLock:
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+
+
+_PATH_LOCKS_GUARD = threading.Lock()
+_PATH_LOCKS: weakref.WeakValueDictionary[str, _PathLock] = weakref.WeakValueDictionary()
+
+
+def _path_lock(path: Path) -> _PathLock:
+    """Return a process-wide lock shared by managers targeting the same path."""
+
+    key = str(path.expanduser().resolve(strict=False))
+    with _PATH_LOCKS_GUARD:
+        holder = _PATH_LOCKS.get(key)
+        if holder is None:
+            holder = _PathLock()
+            _PATH_LOCKS[key] = holder
+        return holder
 
 
 def _jsonable(value: Any) -> Any:
@@ -128,6 +154,24 @@ def _is_not_found(exc: BaseException) -> bool:
     )
 
 
+def _same_identity(left: ConsoleState, right: ConsoleState) -> bool:
+    """Compare persisted message identity while deliberately ignoring its hash."""
+
+    return (
+        left.guild_id,
+        left.channel_id,
+        left.message_id,
+        left.schema_version,
+        left.console_type,
+    ) == (
+        right.guild_id,
+        right.channel_id,
+        right.message_id,
+        right.schema_version,
+        right.console_type,
+    )
+
+
 class ConsoleManager:
     """Load state and reconcile only messages whose identity is already known."""
 
@@ -151,8 +195,12 @@ class ConsoleManager:
         return self._state_path or get_hermes_home() / "gateway" / "discord_console_state.json"
 
     def load_state(self) -> dict[str, ConsoleState]:
+        return self._load_state(self.state_path)
+
+    @staticmethod
+    def _load_state(path: Path) -> dict[str, ConsoleState]:
         try:
-            raw = json.loads(self.state_path.read_text(encoding="utf-8"))
+            raw = json.loads(path.read_text(encoding="utf-8"))
         except (FileNotFoundError, OSError, UnicodeDecodeError, json.JSONDecodeError):
             return {}
         if (
@@ -173,6 +221,15 @@ class ConsoleManager:
         return result
 
     def write_state(self, states: Mapping[str, ConsoleState]) -> None:
+        """Atomically replace state, synchronized with updates for this path."""
+
+        path = self.state_path
+        holder = _path_lock(path)
+        with holder.lock:
+            self._write_state(path, states)
+
+    @staticmethod
+    def _write_state(path: Path, states: Mapping[str, ConsoleState]) -> None:
         payload = {
             "schema_version": STATE_SCHEMA_VERSION,
             "consoles": {
@@ -180,7 +237,23 @@ class ConsoleManager:
                 for name, state in sorted(states.items())
             },
         }
-        atomic_json_write(self.state_path, payload, sort_keys=True)
+        atomic_json_write(path, payload, sort_keys=True)
+
+    def update_state(self, updater: StateUpdater) -> dict[str, ConsoleState]:
+        """Read, transform, and write state under the shared path lock.
+
+        The callback is synchronous and must not perform network operations.
+        This primitive is suitable for future install/repair read-modify-write
+        operations as well as startup reconciliation.
+        """
+
+        path = self.state_path
+        holder = _path_lock(path)
+        with holder.lock:
+            current = self._load_state(path)
+            updated = dict(updater(dict(current)))
+            self._write_state(path, updated)
+            return updated
 
     async def upsert(
         self,
@@ -195,9 +268,8 @@ class ConsoleManager:
         """
 
         states = self.load_state()
-        updated_states = dict(states)
         results: dict[str, UpsertResult] = {}
-        changed = False
+        successful_updates: dict[str, tuple[ConsoleState, str]] = {}
 
         for console_type, layout in layouts.items():
             old = states.get(console_type)
@@ -256,12 +328,20 @@ class ConsoleManager:
                 results[console_type] = UpsertResult("failed", "edit-failed")
                 continue
 
-            updated_states[console_type] = replace(old, layout_hash=digest)
-            changed = True
+            successful_updates[console_type] = (old, digest)
             results[console_type] = UpsertResult("updated")
 
-        if changed:
-            self.write_state(updated_states)
+        if successful_updates:
+            def merge_successes(current: dict[str, ConsoleState]) -> dict[str, ConsoleState]:
+                for console_type, (snapshot, digest) in successful_updates.items():
+                    latest = current.get(console_type)
+                    if latest is None or not _same_identity(latest, snapshot):
+                        results[console_type] = UpsertResult("conflict", "identity-changed")
+                        continue
+                    current[console_type] = replace(latest, layout_hash=digest)
+                return current
+
+            self.update_state(merge_successes)
         return results
 
 
@@ -272,6 +352,7 @@ __all__ = [
     "FetchMessage",
     "RenderedConsole",
     "RenderPayload",
+    "StateUpdater",
     "STATE_SCHEMA_VERSION",
     "UpsertResult",
     "layout_hash",

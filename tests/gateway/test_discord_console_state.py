@@ -348,6 +348,101 @@ def test_edit_failure_does_not_persist_new_render_hash(tmp_path):
     assert manager.load_state()["home"] == old
 
 
+def test_concurrent_managers_merge_successful_hash_updates(tmp_path):
+    path = tmp_path / "state.json"
+    initial = {"home": _entry("home"), "hermes_ops": _entry("hermes_ops")}
+    ConsoleManager(state_path=path).write_state(initial)
+    both_edits_started = asyncio.Event()
+    release_edits = asyncio.Event()
+    edit_count = 0
+
+    async def fetch_message(*ids):
+        return Message()
+
+    async def edit_message(message, payload):
+        nonlocal edit_count
+        edit_count += 1
+        if edit_count == 2:
+            both_edits_started.set()
+        await release_edits.wait()
+
+    managers = [
+        ConsoleManager(
+            state_path=path,
+            bot_user_id="bot",
+            fetch_message=fetch_message,
+            edit_message=edit_message,
+        )
+        for _ in range(2)
+    ]
+
+    async def run_concurrently():
+        tasks = [
+            asyncio.create_task(managers[0].upsert(
+                {"home": CONSOLE_LAYOUTS["home"]},
+                lambda *_: RenderedConsole(payload="home", fingerprint={"revision": 1}),
+            )),
+            asyncio.create_task(managers[1].upsert(
+                {"hermes_ops": CONSOLE_LAYOUTS["hermes_ops"]},
+                lambda *_: RenderedConsole(payload="ops", fingerprint={"revision": 2}),
+            )),
+        ]
+        await asyncio.wait_for(both_edits_started.wait(), timeout=1)
+        release_edits.set()
+        return await asyncio.gather(*tasks)
+
+    results = asyncio.run(run_concurrently())
+    saved = ConsoleManager(state_path=path).load_state()
+
+    assert results[0]["home"].status == "updated"
+    assert results[1]["hermes_ops"].status == "updated"
+    assert saved["home"].layout_hash == render_hash(
+        CONSOLE_LAYOUTS["home"], {"revision": 1}
+    )
+    assert saved["hermes_ops"].layout_hash == render_hash(
+        CONSOLE_LAYOUTS["hermes_ops"], {"revision": 2}
+    )
+
+
+def test_concurrent_identity_change_wins_over_completed_network_edit(tmp_path):
+    path = tmp_path / "state.json"
+    old = _entry("home")
+    manager = ConsoleManager(state_path=path)
+    manager.write_state({"home": old})
+    edit_started = asyncio.Event()
+    release_edit = asyncio.Event()
+
+    async def fetch_message(*ids):
+        return Message()
+
+    async def edit_message(message, payload):
+        edit_started.set()
+        await release_edit.wait()
+
+    updater = ConsoleManager(
+        state_path=path,
+        bot_user_id="bot",
+        fetch_message=fetch_message,
+        edit_message=edit_message,
+    )
+    replacement = replace(old, message_id="replacement", layout_hash="newer-state")
+
+    async def race_identity_change():
+        task = asyncio.create_task(updater.upsert(
+            {"home": CONSOLE_LAYOUTS["home"]},
+            lambda *_: RenderedConsole(payload="home", fingerprint={"revision": 1}),
+        ))
+        await asyncio.wait_for(edit_started.wait(), timeout=1)
+        manager.update_state(lambda states: {**states, "home": replacement})
+        release_edit.set()
+        return await task
+
+    result = asyncio.run(race_identity_change())["home"]
+
+    assert result == manager_module.UpsertResult("conflict", "identity-changed")
+    assert manager.load_state()["home"] == replacement
+
+
 def test_missing_message_is_stale_and_never_sent(tmp_path):
     async def fetch_message(*ids):
         return None
