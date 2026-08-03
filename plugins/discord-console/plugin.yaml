@@ -1,0 +1,5 @@
+name: discord-console
+version: 0.1.0
+description: "Persistent four-channel Discord console layout and View API."
+author: NousResearch
+kind: standalone
