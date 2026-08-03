@@ -16,6 +16,25 @@ class _Component:
     def __init__(self, custom_id):
         self.custom_id = custom_id
 
+    def is_dispatchable(self):
+        return True
+
+    def is_persistent(self):
+        return self.custom_id is not None
+
+
+class _LinkButton:
+    custom_id = None
+
+    def __init__(self, url):
+        self.url = url
+
+    def is_dispatchable(self):
+        return False
+
+    def is_persistent(self):
+        return bool(self.url)
+
 
 class _View:
     def __init__(self, *, timeout=None, custom_ids=("console:open",)):
@@ -37,6 +56,27 @@ async def test_persistent_views_are_added_with_message_id_and_prefix():
     view = adapter._client.add_view.call_args.args[0]
     assert view.timeout is None
     assert adapter._client.add_view.call_args.kwargs == {"message_id": 123}
+
+
+@pytest.mark.asyncio
+async def test_persistent_view_allows_link_button_alongside_callback_button():
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="fake"))
+    adapter._client = SimpleNamespace(add_view=MagicMock())
+
+    view = SimpleNamespace(
+        timeout=None,
+        children=[
+            _LinkButton("https://example.com/docs"),
+            _Component("console:open"),
+        ],
+    )
+    adapter.register_persistent_view(
+        lambda: view, message_id="123", custom_id_prefix="console:"
+    )
+
+    await adapter._register_persistent_views()
+
+    adapter._client.add_view.assert_called_once_with(view, message_id=123)
 
 
 @pytest.mark.asyncio

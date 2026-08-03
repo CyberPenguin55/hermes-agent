@@ -1384,15 +1384,20 @@ class DiscordAdapter(BasePlatformAdapter):
                 if getattr(view, "timeout", object()) is not None:
                     raise ValueError("timeout must be None")
                 children = list(getattr(view, "children", ()))
-                custom_ids = [getattr(child, "custom_id", None) for child in children]
                 if not children or any(
-                    not isinstance(custom_id, str)
-                    or not custom_id
-                    or not custom_id.startswith(custom_id_prefix)
-                    for custom_id in custom_ids
+                    not child.is_persistent()
+                    or (
+                        child.is_dispatchable()
+                        and (
+                            not isinstance(child.custom_id, str)
+                            or not child.custom_id
+                            or not child.custom_id.startswith(custom_id_prefix)
+                        )
+                    )
+                    for child in children
                 ):
                     raise ValueError(
-                        "every interaction component must have an explicit custom_id with the registered prefix"
+                        "every callback component must be persistent and have an explicit custom_id with the registered prefix"
                     )
                 self._client.add_view(view, message_id=int(message_id))
             except Exception as exc:
