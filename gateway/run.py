@@ -5251,11 +5251,11 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
         try:
             from hermes_cli.plugins import get_plugin_manager
             manager = get_plugin_manager()
-            self._plugin_lifecycle_token = manager.start_lifecycle()
             # A previous in-process gateway generation may have disposed
-            # runtime registrations. Re-register for this generation rather
-            # than relying on the process-global discovery cache.
+            # runtime registrations. Re-register before arming the new
+            # lifecycle: force discovery resets lifecycle state internally.
             manager.discover_and_load(force=True)
+            self._plugin_lifecycle_token = manager.start_lifecycle()
         except Exception:
             logger.warning("Failed to arm and discover plugin lifecycle", exc_info=True)
         try:

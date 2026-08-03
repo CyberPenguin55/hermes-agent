@@ -152,6 +152,23 @@ class TestPluginDiscovery:
         assert calls == [("hook", "runner"), ("dispose", None)]
         assert "boom" in caplog.text
 
+    def test_lifecycle_token_is_armed_after_force_rediscovery(self, monkeypatch):
+        """Force discovery must not invalidate the token retained by GatewayRunner."""
+        manager = PluginManager()
+        observed = []
+
+        def fake_discover(force=False):
+            observed.append(("discover", force))
+            manager._closed = False
+
+        monkeypatch.setattr(manager, "discover_and_load", fake_discover)
+        manager.discover_and_load(force=True)
+        token = manager.start_lifecycle()
+
+        assert observed == [("discover", True)]
+        assert token == manager._lifecycle_generation
+
+
     @pytest.mark.asyncio
     async def test_disposers_run_exactly_once_in_each_started_lifecycle(self):
         mgr = PluginManager()
