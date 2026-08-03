@@ -7965,15 +7965,21 @@ class HermesCLI(CLIAgentSetupMixin, CLICommandsMixin):
             # Check for plugin-registered slash commands
             elif base_cmd.lstrip("/") in _get_plugin_cmd_handler_names():
                 from hermes_cli.plugins import (
+                    PluginCommandContext,
+                    dispatch_plugin_command_sync,
                     get_plugin_command_handler,
-                    resolve_plugin_command_result,
                 )
                 plugin_handler = get_plugin_command_handler(base_cmd.lstrip("/"))
                 if plugin_handler:
                     user_args = cmd_original[len(base_cmd):].strip()
                     try:
-                        result = resolve_plugin_command_result(
-                            plugin_handler(user_args)
+                        result = dispatch_plugin_command_sync(
+                            plugin_handler,
+                            user_args,
+                            PluginCommandContext(
+                                session_id=getattr(self, "session_id", None),
+                                platform="cli",
+                            ),
                         )
                         if result:
                             _cprint(str(result))

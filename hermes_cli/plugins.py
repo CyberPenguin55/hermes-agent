@@ -2054,6 +2054,17 @@ def resolve_plugin_command_result(result: Any) -> Any:
     return outcome.get("value")
 
 
+def dispatch_plugin_command_sync(
+    handler: Callable,
+    raw_args: str,
+    context: Optional[PluginCommandContext] = None,
+) -> Any:
+    """Synchronously dispatch a validated command handler according to its arity."""
+    positional_count = len(inspect.signature(handler).parameters)
+    result = handler(raw_args) if positional_count == 1 else handler(raw_args, context)
+    return resolve_plugin_command_result(result)
+
+
 def get_plugin_commands() -> Dict[str, dict]:
     """Return the full plugin commands dict (name → {handler, description, plugin}).
 

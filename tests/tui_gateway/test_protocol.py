@@ -1366,6 +1366,68 @@ def test_command_dispatch_awaits_async_plugin_handler(server):
     assert resp["result"] == {"type": "plugin", "output": "async:hello"}
 
 
+def test_command_dispatch_plugin_receives_tui_context(server):
+    sid = "tui-session"
+    server._sessions[sid] = {"session_key": "stored-session"}
+    received = []
+
+    def _handler(arg, context):
+        received.append((arg, context))
+        return "contextual-ok"
+
+    with patch(
+        "hermes_cli.plugins.get_plugin_command_handler",
+        lambda name: _handler if name == "contextual" else None,
+    ):
+        resp = server.handle_request({
+            "id": "r-contextual-plugin",
+            "method": "command.dispatch",
+            "params": {"name": "contextual", "arg": "hello", "session_id": sid},
+        })
+
+    assert resp["result"] == {"type": "plugin", "output": "contextual-ok"}
+    assert len(received) == 1
+    arg, context = received[0]
+    assert arg == "hello"
+    assert context.platform == "tui"
+    assert context.session_id == "stored-session"
+    assert context.source is None
+    assert context.gateway_runner is None
+
+
+def test_slash_exec_plugin_receives_tui_context(server):
+    sid = "tui-session"
+    server._sessions[sid] = {
+        "session_key": "stored-session",
+        "agent": None,
+        "slash_worker": object(),
+    }
+    received = []
+
+    def _handler(arg, context):
+        received.append((arg, context))
+        return "contextual-ok"
+
+    with patch(
+        "hermes_cli.plugins.get_plugin_command_handler",
+        lambda name: _handler if name == "contextual" else None,
+    ):
+        resp = server.handle_request({
+            "id": "r-contextual-slash",
+            "method": "slash.exec",
+            "params": {"command": "contextual hello", "session_id": sid},
+        })
+
+    assert resp["result"] == {"output": "contextual-ok"}
+    assert len(received) == 1
+    arg, context = received[0]
+    assert arg == "hello"
+    assert context.platform == "tui"
+    assert context.session_id == "stored-session"
+    assert context.source is None
+    assert context.gateway_runner is None
+
+
 # ── dispatch(): pool routing for long handlers (#12546) ──────────────
 
 

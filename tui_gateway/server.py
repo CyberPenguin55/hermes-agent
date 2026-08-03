@@ -8756,13 +8756,21 @@ def _(rid, params: dict) -> dict:
 
     try:
         from hermes_cli.plugins import (
+            PluginCommandContext,
+            dispatch_plugin_command_sync,
             get_plugin_command_handler,
-            resolve_plugin_command_result,
         )
 
         handler = get_plugin_command_handler(name)
         if handler:
-            result = resolve_plugin_command_result(handler(arg))
+            result = dispatch_plugin_command_sync(
+                handler,
+                arg,
+                PluginCommandContext(
+                    session_id=session.get("session_key") if session else None,
+                    platform="tui",
+                ),
+            )
             return _ok(rid, {"type": "plugin", "output": str(result or "")})
     except Exception:
         pass
@@ -9828,22 +9836,32 @@ def _(rid, params: dict) -> dict:
         pass
 
     plugin_handler = None
-    resolve_plugin_command_result = None
+    dispatch_plugin_command_sync = None
+    PluginCommandContext = None
     if _cmd_base:
         try:
             from hermes_cli.plugins import (
+                PluginCommandContext,
+                dispatch_plugin_command_sync,
                 get_plugin_command_handler,
-                resolve_plugin_command_result,
             )
 
             plugin_handler = get_plugin_command_handler(_cmd_base)
         except Exception:
             plugin_handler = None
-            resolve_plugin_command_result = None
+            dispatch_plugin_command_sync = None
+            PluginCommandContext = None
 
-    if plugin_handler and resolve_plugin_command_result:
+    if plugin_handler and dispatch_plugin_command_sync and PluginCommandContext:
         try:
-            result = resolve_plugin_command_result(plugin_handler(_cmd_arg))
+            result = dispatch_plugin_command_sync(
+                plugin_handler,
+                _cmd_arg,
+                PluginCommandContext(
+                    session_id=session.get("session_key") if session else None,
+                    platform="tui",
+                ),
+            )
             return _ok(rid, {"output": str(result or "(no output)")})
         except Exception as e:
             return _ok(rid, {"output": f"Plugin command error: {e}"})
