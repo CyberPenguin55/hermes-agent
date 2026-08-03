@@ -26,17 +26,23 @@ never migrates channels; a future dedicated migration command would be needed.
 Missing tracked messages are rebuilt only by a confirmed `repair`.
 
 `update` and `repair` likewise produce a plan before mutation. `status` is
-read-only and reports tracked identity, fetch/ownership, and layout freshness.
-Wrong-author messages always fail closed.
+read-only and reports tracked identity, fetch/ownership, layout freshness, and
+live Discord pin state (`pin=pinned|pending`). A failed pin leaves the created
+message tracked, returns a non-healthy result, and is retried against that same
+owned message by the next confirmed `install` (after its edit) or `repair`;
+these retries never duplicate the message. Wrong-author and fetch-failed
+messages are never pinned. Wrong-author messages always fail closed.
 
 State is stored atomically at
 `$HERMES_HOME/gateway/discord_console_state.json` (normally
 `~/.hermes/gateway/discord_console_state.json`). At Gateway startup, each
 tracked message is fetched and ownership-checked independently. Owned messages
 are rendered with the complete fingerprint and edited only when stale; only
-successful/unchanged owned messages get persistent-view registrations. Missing,
-foreign-authored, fetch-failed, edit-failed, or registration-failed entries are
-isolated and never created at startup.
+successful/unchanged owned messages get persistent-view registrations. Startup
+never pins because no explicit confirmation was given; an owned unpinned
+message is registered but reported as `pin-pending`, rather than fully healthy.
+Missing, foreign-authored, fetch-failed, edit-failed, or registration-failed
+entries are isolated and never created at startup.
 
 The service receives a narrow Discord capability (`fetch`, `edit`, `create`,
 `pin`, persistent-view register/unregister, and bot identity). It cannot access

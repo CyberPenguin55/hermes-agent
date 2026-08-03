@@ -22,10 +22,11 @@ class NotFound(Exception):
 
 
 class Message:
-    def __init__(self, message_id, channel_id, author_id="bot"):
+    def __init__(self, message_id, channel_id, author_id="bot", *, pinned=False):
         self.id = str(message_id)
         self.channel_id = str(channel_id)
         self.author = SimpleNamespace(id=author_id)
+        self.pinned = pinned
 
 
 class FakeDiscordConsole:
@@ -70,6 +71,7 @@ class FakeDiscordConsole:
         if message.id in self.fail_pin:
             raise RuntimeError("pin failed")
         self.pinned.append(message.id)
+        message.pinned = True
 
     def register_persistent_view(self, factory, *, message_id, custom_id_prefix):
         if str(message_id) in self.fail_register:
@@ -118,6 +120,85 @@ async def test_install_reuses_existing_tracked_messages_without_create(service):
     result = await svc.execute("install " + args(plan2.token), guild_id="7", current_channel_id="10")
     assert result.ok and len(fake.created) == count
     assert len(fake.edited) == 4
+
+
+@pytest.mark.asyncio
+async def test_install_pin_failure_is_pending_and_confirmed_install_retries_without_create(service):
+    svc, fake = service
+    fake.fail_pin.add("100")
+    plan = await svc.execute("install " + args(), guild_id="7", current_channel_id="10")
+    first = await svc.execute("install " + args(plan.token), guild_id="7", current_channel_id="10")
+    assert not first.ok
+    assert set(svc.manager.load_state()) == set(TARGETS)
+    created = len(fake.created)
+
+    status = await svc.execute("status", guild_id="7", current_channel_id="10")
+    assert not status.ok and "home:" in status.text and "pin=pending" in status.text
+
+    fake.fail_pin.clear()
+    retry_plan = await svc.execute("install " + args(), guild_id="7", current_channel_id="10")
+    retry = await svc.execute("install " + args(retry_plan.token), guild_id="7", current_channel_id="10")
+    assert retry.ok and len(fake.created) == created
+    assert any(message_id == "100" for message_id, _ in fake.edited)
+    assert fake.pinned.count("100") == 1
+    status = await svc.execute("status", guild_id="7", current_channel_id="10")
+    assert status.ok and all("pin=pinned" in line for line in status.text.splitlines())
+
+
+@pytest.mark.asyncio
+async def test_repair_created_pin_failure_is_retried_by_repair_without_duplicate_create(service):
+    svc, fake = service
+    plan = await svc.execute("install " + args(), guild_id="7", current_channel_id="10")
+    await svc.execute("install " + args(plan.token), guild_id="7", current_channel_id="10")
+    old = svc.manager.load_state()["home"]
+    del fake.messages[(old.channel_id, old.message_id)]
+    fake.fail_pin.add("104")
+
+    repair_plan = await svc.execute("repair", guild_id="7", current_channel_id="10")
+    first = await svc.execute(f"repair confirm={repair_plan.token}", guild_id="7", current_channel_id="10")
+    assert not first.ok and len(fake.created) == 5
+    replacement = svc.manager.load_state()["home"]
+    assert replacement.message_id == "104"
+    status = await svc.execute("status", guild_id="7", current_channel_id="10")
+    assert not status.ok and "pin=pending" in status.text
+
+    fake.fail_pin.clear()
+    repair_plan = await svc.execute("repair", guild_id="7", current_channel_id="10")
+    retry = await svc.execute(f"repair confirm={repair_plan.token}", guild_id="7", current_channel_id="10")
+    assert retry.ok and len(fake.created) == 5
+    assert fake.messages[(replacement.channel_id, replacement.message_id)].pinned
+
+
+@pytest.mark.asyncio
+async def test_repair_never_pins_wrong_author_or_fetch_failed_messages(service):
+    svc, fake = service
+    plan = await svc.execute("install " + args(), guild_id="7", current_channel_id="10")
+    await svc.execute("install " + args(plan.token), guild_id="7", current_channel_id="10")
+    state = svc.manager.load_state()
+    fake.messages[(state["home"].channel_id, state["home"].message_id)].author.id = "other"
+    fake.fail_fetch.add((state["hermes_ops"].channel_id, state["hermes_ops"].message_id))
+    fake.pinned.clear()
+
+    repair_plan = await svc.execute("repair", guild_id="7", current_channel_id="10")
+    result = await svc.execute(f"repair confirm={repair_plan.token}", guild_id="7", current_channel_id="10")
+    assert not result.ok
+    assert state["home"].message_id not in fake.pinned
+    assert state["hermes_ops"].message_id not in fake.pinned
+
+
+@pytest.mark.asyncio
+async def test_restore_registers_owned_unpinned_without_pinning_and_reports_pending(service):
+    svc, fake = service
+    plan = await svc.execute("install " + args(), guild_id="7", current_channel_id="10")
+    await svc.execute("install " + args(plan.token), guild_id="7", current_channel_id="10")
+    state = svc.manager.load_state()["home"]
+    fake.messages[(state.channel_id, state.message_id)].pinned = False
+    fake.pinned.clear()
+
+    results = await svc.restore()
+    assert results["home"].status == "registered"
+    assert results["home"].reason == "pin-pending"
+    assert state.message_id not in fake.pinned
 
 
 @pytest.mark.asyncio

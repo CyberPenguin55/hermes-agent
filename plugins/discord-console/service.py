@@ -160,6 +160,22 @@ class ConsoleService:
             return None, "wrong-author"
         return message, "ok"
 
+    @staticmethod
+    def _is_pinned(message: Any) -> bool:
+        """Use Discord's fetched message state as the pin source of truth."""
+        return getattr(message, "pinned", False) is True
+
+    async def _ensure_pinned(self, message: Any) -> bool:
+        if self._is_pinned(message):
+            return True
+        try:
+            await self.capability.pin_message(message)
+        except Exception:
+            return False
+        # discord.py may not refresh Message.pinned in-place. A successful
+        # request is sufficient now; the next fetch verifies server state.
+        return True
+
     async def install(self, channels: Mapping[str, str], guild_id: str) -> CommandResult:
         old_states = self.manager.load_state()
         updates: dict[str, ConsoleState] = {}
@@ -192,7 +208,10 @@ class ConsoleService:
                         guild_id, str(channels[console_type]), old.message_id, old.schema_version,
                         self._digest(console_type, channels, guild_id), console_type,
                     )
-                    lines.append(f"{console_type}: updated")
+                    if await self._ensure_pinned(message):
+                        lines.append(f"{console_type}: updated+pinned")
+                    else:
+                        lines.append(f"{console_type}: updated/failed-pin (tracked for safe retry)")
                     continue
                 # Missing tracked messages are intentionally not recreated by install.
                 lines.append(f"{console_type}: stale/{reason}; use repair")
@@ -209,9 +228,7 @@ class ConsoleService:
                 guild_id, str(channels[console_type]), str(message.id), 1,
                 self._digest(console_type, channels, guild_id), console_type,
             )
-            try:
-                await self.capability.pin_message(message)
-            except Exception:
+            if not await self._ensure_pinned(message):
                 lines.append(f"{console_type}: created/failed-pin (tracked for safe retry)")
             else:
                 lines.append(f"{console_type}: installed+pinned")
@@ -240,7 +257,10 @@ class ConsoleService:
             old = states[console_type]
             message, reason = await self._fetch_owned(old)
             if reason == "ok":
-                lines.append(f"{console_type}: healthy")
+                if await self._ensure_pinned(message):
+                    lines.append(f"{console_type}: healthy+pinned")
+                else:
+                    lines.append(f"{console_type}: healthy/failed-pin (tracked for safe retry)")
                 continue
             if reason == "wrong-author":
                 lines.append(f"{console_type}: failed/wrong-author")
@@ -260,9 +280,7 @@ class ConsoleService:
                 guild_id, old.channel_id, str(message.id), old.schema_version,
                 self._digest(console_type, channels, guild_id), console_type,
             )
-            try:
-                await self.capability.pin_message(message)
-            except Exception:
+            if not await self._ensure_pinned(message):
                 lines.append(f"{console_type}: repaired/failed-pin (tracked)")
             else:
                 lines.append(f"{console_type}: repaired")
@@ -277,11 +295,12 @@ class ConsoleService:
         for console_type in CONSOLE_LAYOUTS:
             state = states.get(console_type)
             if state is None:
-                lines.append(f"{console_type}: identity=untracked fetch=stale layout=stale")
+                lines.append(f"{console_type}: identity=untracked fetch=stale layout=stale pin=unknown")
                 continue
             identity = "match" if state.guild_id == guild_id and state.console_type == console_type else "mismatch"
             message, reason = await self._fetch_owned(state)
             fetch = "ok" if reason == "ok" else f"stale/{reason}"
+            pin = "pinned" if reason == "ok" and self._is_pinned(message) else "pending"
             if set(channels) == set(CONSOLE_LAYOUTS):
                 expected = self._digest(console_type, channels, state.guild_id)
                 layout = "match" if expected == state.layout_hash else "stale"
@@ -289,9 +308,15 @@ class ConsoleService:
                 layout = "stale"
             lines.append(
                 f"{console_type}: channel={state.channel_id} message={state.message_id} "
-                f"identity={identity} fetch={fetch} layout={layout}"
+                f"identity={identity} fetch={fetch} layout={layout} pin={pin}"
             )
-        return CommandResult("\n".join(lines), ok=all("stale" not in line and "mismatch" not in line for line in lines))
+        return CommandResult(
+            "\n".join(lines),
+            ok=all(
+                "stale" not in line and "mismatch" not in line and "pin=pending" not in line
+                for line in lines
+            ),
+        )
 
     async def restore(self) -> dict[str, UpsertResult]:
         """Reconcile owned tracked messages, then register only safe results."""
@@ -318,7 +343,13 @@ class ConsoleService:
                 results[console_type] = UpsertResult("failed", "registration-failed")
                 continue
             self._registrations.append(registration)
-            results[console_type] = UpsertResult("registered")
+            message, reason = await self._fetch_owned(state)
+            if reason != "ok":
+                results[console_type] = UpsertResult("registered", f"pin-{reason}")
+            elif not self._is_pinned(message):
+                results[console_type] = UpsertResult("registered", "pin-pending")
+            else:
+                results[console_type] = UpsertResult("registered")
         return results
 
     async def dispose(self) -> None:
