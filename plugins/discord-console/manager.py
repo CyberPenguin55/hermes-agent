@@ -21,7 +21,6 @@ STATE_SCHEMA_VERSION = 1
 
 FetchMessage: TypeAlias = Callable[[str, str, str], Awaitable[Any]]
 EditMessage: TypeAlias = Callable[[Any, Any], Awaitable[Any]]
-RenderPayload: TypeAlias = Callable[[str, Any], Any]
 
 
 @dataclass(frozen=True)
@@ -78,6 +77,11 @@ class RenderedConsole:
 
     payload: Any
     fingerprint: Any
+
+
+RenderPayload: TypeAlias = Callable[
+    [str, Any], RenderedConsole | Awaitable[RenderedConsole]
+]
 
 
 def _jsonable(value: Any) -> Any:
@@ -231,18 +235,16 @@ class ConsoleManager:
                 results[console_type] = UpsertResult("failed", "renderer-failed")
                 continue
 
-            if isinstance(rendered, RenderedConsole):
-                payload = rendered.payload
-                try:
-                    digest = render_hash(layout, rendered.fingerprint)
-                except (TypeError, ValueError, OverflowError):
-                    results[console_type] = UpsertResult("failed", "fingerprint-failed")
-                    continue
-            else:
-                # Compatibility for payloads whose complete semantics are the
-                # layout. Context-sensitive renderers return RenderedConsole.
-                payload = rendered
-                digest = layout_hash(layout)
+            if not isinstance(rendered, RenderedConsole):
+                results[console_type] = UpsertResult("failed", "invalid-render-result")
+                continue
+
+            payload = rendered.payload
+            try:
+                digest = render_hash(layout, rendered.fingerprint)
+            except (TypeError, ValueError, OverflowError):
+                results[console_type] = UpsertResult("failed", "fingerprint-failed")
+                continue
 
             if old.layout_hash == digest:
                 results[console_type] = UpsertResult("unchanged")

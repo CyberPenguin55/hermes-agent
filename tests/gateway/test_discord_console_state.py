@@ -150,11 +150,18 @@ def test_existing_bot_message_is_edited_without_any_send_capability(tmp_path):
     )
     manager.write_state({"home": _entry()})
 
-    results = asyncio.run(manager.upsert({"home": CONSOLE_LAYOUTS["home"]}, lambda name, layout: {"content": layout.title}))
+    results = asyncio.run(manager.upsert(
+        {"home": CONSOLE_LAYOUTS["home"]},
+        lambda name, layout: RenderedConsole(
+            payload={"content": layout.title}, fingerprint={"renderer_schema": 1}
+        ),
+    ))
 
     assert results["home"].status == "updated"
     assert edits[0][1] == {"content": "Home"}
-    assert manager.load_state()["home"].layout_hash == layout_hash(CONSOLE_LAYOUTS["home"])
+    assert manager.load_state()["home"].layout_hash == render_hash(
+        CONSOLE_LAYOUTS["home"], {"renderer_schema": 1}
+    )
     assert not hasattr(manager, "send_message")
 
 
@@ -171,11 +178,17 @@ def test_matching_layout_is_noop_and_repeated_upsert_never_creates(tmp_path):
         state_path=tmp_path / "state.json", bot_user_id="bot",
         fetch_message=fetch_message, edit_message=edit_message,
     )
-    current = replace(_entry(), layout_hash=layout_hash(CONSOLE_LAYOUTS["home"]))
+    current = replace(
+        _entry(),
+        layout_hash=render_hash(CONSOLE_LAYOUTS["home"], {"renderer_schema": 1}),
+    )
     manager.write_state({"home": current})
 
-    first = asyncio.run(manager.upsert({"home": CONSOLE_LAYOUTS["home"]}, lambda *_: {"content": "Home"}))
-    second = asyncio.run(manager.upsert({"home": CONSOLE_LAYOUTS["home"]}, lambda *_: {"content": "Home"}))
+    render = lambda *_: RenderedConsole(
+        payload={"content": "Home"}, fingerprint={"renderer_schema": 1}
+    )
+    first = asyncio.run(manager.upsert({"home": CONSOLE_LAYOUTS["home"]}, render))
+    second = asyncio.run(manager.upsert({"home": CONSOLE_LAYOUTS["home"]}, render))
 
     assert first["home"].status == second["home"].status == "unchanged"
     assert edits == []
@@ -222,6 +235,48 @@ def test_same_layout_changed_render_context_edits_and_only_complete_match_noops(
         "content": "Home", "nav_urls": {"hermes_ops": "https://discord.test/new"},
     }]
     assert manager.load_state()["home"].layout_hash == new_hash
+
+
+def test_plain_render_payload_is_rejected_and_isolated_even_when_context_changes(tmp_path):
+    edits = []
+
+    async def fetch_message(*ids):
+        return Message()
+
+    async def edit_message(message, payload):
+        edits.append(payload)
+
+    def render(name, layout):
+        if name == "home":
+            # The changed context is visible only in this payload. Accepting a
+            # plain payload would silently reduce change detection to layout-only.
+            return {"content": layout.title, "context": "changed"}
+        return RenderedConsole(
+            payload={"content": layout.title},
+            fingerprint={"renderer_schema": 1},
+        )
+
+    manager = ConsoleManager(
+        state_path=tmp_path / "state.json", bot_user_id="bot",
+        fetch_message=fetch_message, edit_message=edit_message,
+    )
+    home = replace(_entry("home"), layout_hash=layout_hash(CONSOLE_LAYOUTS["home"]))
+    hermes = _entry("hermes_ops")
+    manager.write_state({"home": home, "hermes_ops": hermes})
+
+    results = asyncio.run(manager.upsert(
+        {"home": CONSOLE_LAYOUTS["home"], "hermes_ops": CONSOLE_LAYOUTS["hermes_ops"]},
+        render,
+    ))
+
+    saved = manager.load_state()
+    assert results["home"] == manager_module.UpsertResult("failed", "invalid-render-result")
+    assert results["hermes_ops"].status == "updated"
+    assert saved["home"] == home
+    assert saved["hermes_ops"].layout_hash == render_hash(
+        CONSOLE_LAYOUTS["hermes_ops"], {"renderer_schema": 1}
+    )
+    assert edits == [{"content": "Hermes 运维"}]
 
 
 @pytest.mark.parametrize("failure", ["renderer", "fingerprint"])
@@ -356,13 +411,17 @@ def test_one_failure_is_isolated_and_preserves_failed_and_unrelated_old_state(tm
 
     results = asyncio.run(manager.upsert(
         {"home": CONSOLE_LAYOUTS["home"], "hermes_ops": CONSOLE_LAYOUTS["hermes_ops"]},
-        lambda name, layout: {"content": layout.title},
+        lambda name, layout: RenderedConsole(
+            payload={"content": layout.title}, fingerprint={"renderer_schema": 1}
+        ),
     ))
 
     saved = manager.load_state()
     assert results["home"].status == "updated"
     assert results["hermes_ops"].status == "failed"
-    assert saved["home"].layout_hash == layout_hash(CONSOLE_LAYOUTS["home"])
+    assert saved["home"].layout_hash == render_hash(
+        CONSOLE_LAYOUTS["home"], {"renderer_schema": 1}
+    )
     assert saved["hermes_ops"] == hermes
     assert saved["mac_ops"] == unrelated
     assert edits == [{"content": "Home"}]
