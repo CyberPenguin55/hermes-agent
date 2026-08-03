@@ -524,6 +524,100 @@ async def test_raw_confirmation_is_consumed_before_parser_rejection_without_stat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("quoted", ["'{token}'", '"{token}"'])
+async def test_quoted_confirmation_executes_normally(service, quoted):
+    svc, fake = service
+    plan = await svc.execute(
+        "install " + args(), guild_id="7", current_channel_id="10",
+        invoker_user_id="alice",
+    )
+
+    result = await svc.execute(
+        f"install confirm={quoted.format(token=plan.token)}",
+        guild_id="7", current_channel_id="10", invoker_user_id="alice",
+    )
+
+    assert result.ok
+    assert len(fake.created) == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw", [
+    "install confirm={one} confirm={two}",
+    "install confirm='{one}' confirm=\"{two}\"",
+])
+async def test_distinct_duplicate_confirmations_consume_all_tokens_without_state_access(
+    service, raw,
+):
+    svc, fake = service
+    one = await svc.execute(
+        "install " + args(), guild_id="7", current_channel_id="10",
+        invoker_user_id="alice",
+    )
+    two = await svc.execute(
+        "install " + args(), guild_id="7", current_channel_id="10",
+        invoker_user_id="alice",
+    )
+    state_reads = []
+    original_load = svc.manager.load_state
+
+    def observed_load():
+        state_reads.append(True)
+        return original_load()
+
+    svc.manager.load_state = observed_load
+    rejected = await svc.execute(
+        raw.format(one=one.token, two=two.token),
+        guild_id="7", current_channel_id="10", invoker_user_id="alice",
+    )
+    replays = [
+        await svc.execute(
+            f"install confirm={token}",
+            guild_id="7", current_channel_id="10", invoker_user_id="alice",
+        )
+        for token in (one.token, two.token)
+    ]
+
+    generic = "Invalid, expired, or mismatched confirmation token"
+    assert rejected.text == generic and not rejected.ok
+    assert all(replay.text == generic and not replay.ok for replay in replays)
+    assert not state_reads and not fake.fetch_calls and not fake.created
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("opening_quote", ["'", '"'])
+async def test_unmatched_confirmation_quote_consumes_token_without_state_access(
+    service, opening_quote,
+):
+    svc, fake = service
+    plan = await svc.execute(
+        "install " + args(), guild_id="7", current_channel_id="10",
+        invoker_user_id="alice",
+    )
+    state_reads = []
+    original_load = svc.manager.load_state
+
+    def observed_load():
+        state_reads.append(True)
+        return original_load()
+
+    svc.manager.load_state = observed_load
+    rejected = await svc.execute(
+        f"install confirm={opening_quote}{plan.token}",
+        guild_id="7", current_channel_id="10", invoker_user_id="alice",
+    )
+    replay = await svc.execute(
+        f"install confirm={plan.token}",
+        guild_id="7", current_channel_id="10", invoker_user_id="alice",
+    )
+
+    generic = "Invalid, expired, or mismatched confirmation token"
+    assert rejected.text == replay.text == generic
+    assert not rejected.ok and not replay.ok
+    assert not state_reads and not fake.fetch_calls and not fake.created
+
+
+@pytest.mark.asyncio
 async def test_confirmed_update_fails_closed_when_state_mapping_changed_after_plan(service):
     svc, fake = service
     install_plan = await svc.execute("install " + args(), guild_id="7", current_channel_id="10")

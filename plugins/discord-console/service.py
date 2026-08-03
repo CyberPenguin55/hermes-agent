@@ -10,6 +10,7 @@ import asyncio
 import inspect
 import re
 import secrets
+import shlex
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -57,15 +58,27 @@ _LABELS = {
 }
 
 _CONFIRMATION_ERROR = "Invalid, expired, or mismatched confirmation token"
-_RAW_CONFIRMATION = re.compile(r"(?<!\S)confirm=([^\s]+)")
+_RAW_CONFIRMATION = re.compile(r"confirm\s*=\s*['\"]?([A-Za-z0-9_-]+)")
 ConfirmationRecord = tuple[
     float, tuple[str, tuple[tuple[str, str], ...], str, str]
 ]
 
 
 def _raw_confirmation_tokens(raw: str) -> list[str]:
-    """Extract only unambiguous, whitespace-delimited ``confirm=`` words."""
-    return _RAW_CONFIRMATION.findall(raw)
+    """Extract every confirmation candidate before strict command parsing."""
+    try:
+        words = shlex.split(raw)
+    except ValueError:
+        # Even malformed quoting must burn any adjacent outstanding token.
+        return _RAW_CONFIRMATION.findall(raw)
+    tokens = []
+    for word in words:
+        if "=" not in word:
+            continue
+        key, value = word.split("=", 1)
+        if key == "confirm" and value:
+            tokens.append(value)
+    return tokens
 
 
 def _is_missing(exc: BaseException) -> bool:
@@ -168,8 +181,12 @@ class ConsoleService:
             # Confirmation attempts are one-shot even when parsing fails.  Pop
             # under the mutation lock before parser or persisted-state access.
             async with self._mutation_lock:
-                saved = self._confirmations.pop(raw_tokens[0], None)
-                if len(raw_tokens) != 1:
+                saved_records = [
+                    saved
+                    for token in dict.fromkeys(raw_tokens)
+                    if (saved := self._confirmations.pop(token, None)) is not None
+                ]
+                if len(raw_tokens) != 1 or len(saved_records) != 1:
                     return CommandResult(_CONFIRMATION_ERROR, ok=False)
                 try:
                     parsed = parse_command(raw, current_channel_id=current_channel_id)
@@ -177,7 +194,7 @@ class ConsoleService:
                         return CommandResult(_CONFIRMATION_ERROR, ok=False)
                     return await self._execute_mutation(
                         parsed, str(guild_id), str(invoker_user_id),
-                        str(current_channel_id), saved_confirmation=saved,
+                        str(current_channel_id), saved_confirmation=saved_records[0],
                     )
                 except CommandError:
                     return CommandResult(_CONFIRMATION_ERROR, ok=False)
