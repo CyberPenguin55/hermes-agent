@@ -139,6 +139,25 @@ async def test_install_requires_exact_checklist_confirmation_then_creates_pins_a
 
 
 @pytest.mark.asyncio
+async def test_install_plan_printed_command_is_directly_executable_without_repeating_mappings(service):
+    svc, fake = service
+    plan = await svc.execute(
+        "install " + args(), guild_id="7", current_channel_id="10",
+        invoker_user_id="alice",
+    )
+
+    printed = plan.text.rsplit("`", 2)[1]
+    assert printed == f"/console install confirm={plan.token}"
+    result = await svc.execute(
+        printed.removeprefix("/console "), guild_id="7", current_channel_id="20",
+        invoker_user_id="alice",
+    )
+
+    assert result.ok
+    assert len(fake.created) == 4
+
+
+@pytest.mark.asyncio
 async def test_install_reuses_existing_tracked_messages_without_create(service):
     svc, fake = service
     plan = await svc.execute("install " + args(), guild_id="7", current_channel_id="10")
@@ -292,16 +311,73 @@ def test_parser_help_invalid_and_current_channel_requirement():
         commands.parse_command("explode")
     with pytest.raises(commands.CommandError):
         commands.parse_command("install home=1 hermes_ops=2 mihoyo_wiki=3 mac_ops=4", current_channel_id="9")
+    parsed = commands.parse_command("install confirm=token", current_channel_id="9")
+    assert parsed.action == "install" and parsed.confirmation == "token"
+    assert parsed.channels == {}
 
 
 @pytest.mark.asyncio
 async def test_confirmation_is_user_bound_consumed_on_mismatch_and_not_replayable(service):
     svc, fake = service
     plan = await svc.execute("install " + args(), guild_id="7", current_channel_id="10", invoker_user_id="alice")
-    stolen = await svc.execute("install " + args(plan.token), guild_id="7", current_channel_id="10", invoker_user_id="bob")
+    stolen = await svc.execute(f"install confirm={plan.token}", guild_id="7", current_channel_id="10", invoker_user_id="bob")
     assert not stolen.ok and not fake.created
-    replay = await svc.execute("install " + args(plan.token), guild_id="7", current_channel_id="10", invoker_user_id="alice")
+    replay = await svc.execute(f"install confirm={plan.token}", guild_id="7", current_channel_id="10", invoker_user_id="alice")
     assert not replay.ok and not fake.created
+
+
+@pytest.mark.asyncio
+async def test_install_mappingless_confirmation_fails_closed_for_guild_channel_expiry_and_replay(tmp_path):
+    now = [100.0]
+    fake = FakeDiscordConsole()
+    svc = ConsoleService(
+        fake, state_path=tmp_path / "state.json", clock=lambda: now[0],
+        confirmation_ttl=900,
+    )
+
+    guild_plan = await svc.execute(
+        "install " + args(), guild_id="7", current_channel_id="10",
+        invoker_user_id="alice",
+    )
+    wrong_guild = await svc.execute(
+        f"install confirm={guild_plan.token}", guild_id="8", current_channel_id="10",
+        invoker_user_id="alice",
+    )
+    assert not wrong_guild.ok
+    assert not (await svc.execute(
+        f"install confirm={guild_plan.token}", guild_id="7", current_channel_id="10",
+        invoker_user_id="alice",
+    )).ok
+
+    channel_plan = await svc.execute(
+        "install " + args(), guild_id="7", current_channel_id="10",
+        invoker_user_id="alice",
+    )
+    wrong_channel = await svc.execute(
+        f"install confirm={channel_plan.token}", guild_id="7", current_channel_id="99",
+        invoker_user_id="alice",
+    )
+    assert not wrong_channel.ok
+    assert not (await svc.execute(
+        f"install confirm={channel_plan.token}", guild_id="7", current_channel_id="10",
+        invoker_user_id="alice",
+    )).ok
+
+    expired_plan = await svc.execute(
+        "install " + args(), guild_id="7", current_channel_id="10",
+        invoker_user_id="alice",
+    )
+    now[0] += 901
+    expired = await svc.execute(
+        f"install confirm={expired_plan.token}", guild_id="7", current_channel_id="10",
+        invoker_user_id="alice",
+    )
+    replay = await svc.execute(
+        f"install confirm={expired_plan.token}", guild_id="7", current_channel_id="10",
+        invoker_user_id="alice",
+    )
+    assert not expired.ok and not replay.ok
+    assert not fake.created
 
 
 @pytest.mark.asyncio

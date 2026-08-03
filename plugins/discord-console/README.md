@@ -13,13 +13,17 @@ explicit mapping:
 /console install home=111 hermes_ops=222 mihoyo_wiki=333 mac_ops=444
 ```
 
-The first invocation is read-only. It prints a four-item checklist and a
-single-use token bound to the invoking user, exact action, guild, and mapping.
+The first invocation is read-only. It prints a four-item checklist and an exact
+confirmation command such as `/console install confirm=<token>`. Run that
+printed command directly; the four mappings do not need to be repeated because
+the service restores them from the single-use token. The token is bound to the
+invoking user, exact action, guild, and mapping, and install confirmation is
+accepted only from one of those four mapped target channels.
 Tokens expire after 15 minutes and the bounded token cache evicts its oldest
 entry when full. Any confirmation attempt consumes the token, including an
-expired or mismatched attempt. Re-run the printed command with `confirm=<token>`
-to mutate Discord. Confirmed management transactions are serialized within a
-service instance; `status` remains readable while one is running. Each target
+expired or mismatched attempt. Confirmed management transactions are
+serialized within a service instance; `status` remains readable while one is
+running. Each target
 is independently created and pinned; successful state entries are atomically
 merged, while failed entries retain their old state. A repeated install edits
 owned, tracked messages and never duplicates them. If any persisted entry is

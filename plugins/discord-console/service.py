@@ -127,21 +127,35 @@ class ConsoleService:
         lines.append(f"Confirm this exact per-target checklist with `/console {action} confirm={token}`")
         return CommandResult("\n".join(lines), token=token)
 
-    def _consume(self, parsed: ParsedCommand, channels: Mapping[str, str], guild_id: str, user_id: str) -> bool:
+    def _consume(
+        self, parsed: ParsedCommand, channels: Mapping[str, str], guild_id: str,
+        user_id: str, current_channel_id: str,
+    ) -> Mapping[str, str] | None:
         if not parsed.confirmation:
-            return False
+            return None
         saved = self._confirmations.pop(str(parsed.confirmation), None)
-        actual = (
-            str(parsed.action),
-            tuple((str(key), str(channels[key])) for key in CONSOLE_LAYOUTS),
-            str(guild_id), str(user_id),
-        )
         if saved is None:
             raise CommandError("Invalid, expired, or mismatched confirmation token")
         expires_at, expected = saved
-        if self._clock() > expires_at or expected != actual:
+        expected_action, expected_identity, expected_guild, expected_user = expected
+        restored = dict(expected_identity)
+        actual_identity = tuple(
+            (str(key), str(channels[key])) for key in CONSOLE_LAYOUTS
+        ) if channels else expected_identity
+        actual = (str(parsed.action), actual_identity, str(guild_id), str(user_id))
+        if (
+            self._clock() > expires_at
+            or expected != actual
+            or expected_action != str(parsed.action)
+            or expected_guild != str(guild_id)
+            or expected_user != str(user_id)
+            or (
+                parsed.action == "install"
+                and str(current_channel_id) not in restored.values()
+            )
+        ):
             raise CommandError("Invalid, expired, or mismatched confirmation token")
-        return True
+        return restored
 
     async def execute(
         self, raw: str, *, guild_id: str, current_channel_id: str,
@@ -156,14 +170,18 @@ class ConsoleService:
             if parsed.confirmation:
                 async with self._mutation_lock:
                     return await self._execute_mutation(
-                        parsed, str(guild_id), str(invoker_user_id)
+                        parsed, str(guild_id), str(invoker_user_id),
+                        str(current_channel_id),
                     )
-            return await self._execute_mutation(parsed, str(guild_id), str(invoker_user_id))
+            return await self._execute_mutation(
+                parsed, str(guild_id), str(invoker_user_id), str(current_channel_id)
+            )
         except CommandError as exc:
             return CommandResult(str(exc), ok=False)
 
     async def _execute_mutation(
         self, parsed: ParsedCommand, guild_id: str, invoker_user_id: str,
+        current_channel_id: str,
     ) -> CommandResult:
         states = self.manager.load_state()
         foreign = [key for key, state in states.items() if state.guild_id != guild_id]
@@ -182,8 +200,12 @@ class ConsoleService:
                 )
             channels = {key: states[key].channel_id for key in CONSOLE_LAYOUTS}
 
-        if not self._consume(parsed, channels, guild_id, invoker_user_id):
+        confirmed_channels = self._consume(
+            parsed, channels, guild_id, invoker_user_id, current_channel_id
+        )
+        if confirmed_channels is None:
             return self._plan(parsed.action, channels, guild_id, invoker_user_id)
+        channels = confirmed_channels
         if parsed.action == "install":
             return await self.install(channels, guild_id)
         if parsed.action == "update":

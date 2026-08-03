@@ -8,6 +8,7 @@ from .layouts import CONSOLE_LAYOUTS
 
 HELP = (
     "Usage: /console install home=<id> hermes_ops=<id> mihoyo_wiki=<id> mac_ops=<id>\n"
+    "       /console install confirm=<token>\n"
     "       /console update | status | repair [confirm=<token>]\n"
     "Install requires all four channel IDs; run it from one of those channels. "
     "Every mutation first returns an exact checklist and confirmation token."
@@ -55,11 +56,15 @@ def parse_command(raw: str, *, current_channel_id: str | None = None) -> ParsedC
 
     if action == "install":
         missing = set(CONSOLE_LAYOUTS) - set(values)
-        if missing:
+        if missing and not (confirmation and not values):
             raise CommandError("Install requires all four mappings: " + ", ".join(sorted(missing)))
         if len(set(values.values())) != len(values):
             raise CommandError("Each console type must map to a distinct channel")
-        if current_channel_id is not None and str(current_channel_id) not in values.values():
+        if (
+            values
+            and current_channel_id is not None
+            and str(current_channel_id) not in values.values()
+        ):
             raise CommandError("Run install from one of the four explicitly mapped channels")
     elif values:
         raise CommandError(f"{action} does not accept channel mappings")
