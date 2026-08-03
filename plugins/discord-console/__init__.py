@@ -13,9 +13,11 @@ from .layouts import (
 from .manager import (
     ConsoleManager,
     ConsoleState,
+    RenderedConsole,
     STATE_SCHEMA_VERSION,
     UpsertResult,
     layout_hash,
+    render_hash,
 )
 
 __all__ = [
@@ -30,9 +32,11 @@ __all__ = [
     "MoreCategory",
     "MoreMenu",
     "NavLink",
+    "RenderedConsole",
     "STATE_SCHEMA_VERSION",
     "UpsertResult",
     "layout_hash",
+    "render_hash",
 ]
 
 

@@ -13,8 +13,10 @@ import pytest
 manager_module = importlib.import_module("plugins.discord-console.manager")
 ConsoleManager = manager_module.ConsoleManager
 ConsoleState = manager_module.ConsoleState
+RenderedConsole = manager_module.RenderedConsole
 STATE_SCHEMA_VERSION = manager_module.STATE_SCHEMA_VERSION
 layout_hash = manager_module.layout_hash
+render_hash = manager_module.render_hash
 layouts_module = importlib.import_module("plugins.discord-console.layouts")
 CONSOLE_LAYOUTS = layouts_module.CONSOLE_LAYOUTS
 
@@ -43,6 +45,22 @@ def test_state_load_safely_handles_missing_empty_corrupt_and_unknown_schema(tmp_
     manager = ConsoleManager(state_path=path)
 
     assert manager.load_state() == {}
+
+
+@pytest.mark.parametrize("location", ["top", "entry"])
+def test_state_schema_version_rejects_bool(tmp_path, location):
+    path = tmp_path / "state.json"
+    payload = {
+        "schema_version": STATE_SCHEMA_VERSION,
+        "consoles": {"home": _entry().to_dict()},
+    }
+    if location == "top":
+        payload["schema_version"] = True
+    else:
+        payload["consoles"]["home"]["schema_version"] = True
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert ConsoleManager(state_path=path).load_state() == {}
 
 
 def test_state_round_trip_is_complete_and_profile_aware(tmp_path, monkeypatch):
@@ -87,6 +105,21 @@ def test_layout_hash_is_deterministic_and_covers_layout_changes():
     assert layout_hash(layout) == layout_hash(layout)
     assert layout_hash(layout) != layout_hash(replace(layout, title="Changed"))
     assert layout_hash({"b": 2, "a": 1}) == layout_hash({"a": 1, "b": 2})
+
+
+def test_render_hash_covers_layout_and_canonical_json_render_context():
+    layout = CONSOLE_LAYOUTS["home"]
+    context = {"nav_urls": {"hermes_ops": "https://one"}, "renderer_schema": 2}
+
+    assert render_hash(layout, context) == render_hash(
+        layout, {"renderer_schema": 2, "nav_urls": {"hermes_ops": "https://one"}}
+    )
+    assert render_hash(layout, context) != render_hash(
+        layout, {"nav_urls": {"hermes_ops": "https://two"}, "renderer_schema": 2}
+    )
+    assert render_hash(layout, context) != render_hash(
+        replace(layout, title="Changed"), context
+    )
 
 
 class Author:
@@ -147,6 +180,117 @@ def test_matching_layout_is_noop_and_repeated_upsert_never_creates(tmp_path):
     assert first["home"].status == second["home"].status == "unchanged"
     assert edits == []
     assert manager.load_state() == {"home": current}
+
+
+def test_same_layout_changed_render_context_edits_and_only_complete_match_noops(tmp_path):
+    edits = []
+    nav_urls = {"hermes_ops": "https://discord.test/old"}
+
+    async def fetch_message(*ids):
+        return Message()
+
+    async def edit_message(message, payload):
+        edits.append(payload)
+
+    def render(name, layout):
+        return RenderedConsole(
+            payload={"content": layout.title, "nav_urls": dict(nav_urls)},
+            fingerprint={"nav_urls": dict(nav_urls), "renderer_schema": 3},
+        )
+
+    manager = ConsoleManager(
+        state_path=tmp_path / "state.json", bot_user_id="bot",
+        fetch_message=fetch_message, edit_message=edit_message,
+    )
+    old_hash = render_hash(CONSOLE_LAYOUTS["home"], {
+        "nav_urls": dict(nav_urls), "renderer_schema": 3,
+    })
+    manager.write_state({"home": replace(_entry(), layout_hash=old_hash)})
+
+    same = asyncio.run(manager.upsert({"home": CONSOLE_LAYOUTS["home"]}, render))
+    nav_urls["hermes_ops"] = "https://discord.test/new"
+    changed = asyncio.run(manager.upsert({"home": CONSOLE_LAYOUTS["home"]}, render))
+    repeated = asyncio.run(manager.upsert({"home": CONSOLE_LAYOUTS["home"]}, render))
+
+    new_hash = render_hash(CONSOLE_LAYOUTS["home"], {
+        "nav_urls": dict(nav_urls), "renderer_schema": 3,
+    })
+    assert same["home"].status == "unchanged"
+    assert changed["home"].status == "updated"
+    assert repeated["home"].status == "unchanged"
+    assert edits == [{
+        "content": "Home", "nav_urls": {"hermes_ops": "https://discord.test/new"},
+    }]
+    assert manager.load_state()["home"].layout_hash == new_hash
+
+
+@pytest.mark.parametrize("failure", ["renderer", "fingerprint"])
+def test_render_and_fingerprint_failures_are_isolated_and_preserve_old_state(tmp_path, failure):
+    edits = []
+
+    async def fetch_message(*ids):
+        return Message()
+
+    async def edit_message(message, payload):
+        edits.append(payload)
+
+    def render(name, layout):
+        if name == "home":
+            if failure == "renderer":
+                raise RuntimeError("render failed")
+            return RenderedConsole(payload={"content": "Home"}, fingerprint=object())
+        return RenderedConsole(
+            payload={"content": layout.title},
+            fingerprint={"renderer_schema": 1},
+        )
+
+    manager = ConsoleManager(
+        state_path=tmp_path / "state.json", bot_user_id="bot",
+        fetch_message=fetch_message, edit_message=edit_message,
+    )
+    home = _entry("home")
+    hermes = _entry("hermes_ops")
+    manager.write_state({"home": home, "hermes_ops": hermes})
+
+    results = asyncio.run(manager.upsert(
+        {"home": CONSOLE_LAYOUTS["home"], "hermes_ops": CONSOLE_LAYOUTS["hermes_ops"]},
+        render,
+    ))
+
+    saved = manager.load_state()
+    assert results["home"] == manager_module.UpsertResult("failed", f"{failure}-failed")
+    assert results["hermes_ops"].status == "updated"
+    assert saved["home"] == home
+    assert saved["hermes_ops"].layout_hash == render_hash(
+        CONSOLE_LAYOUTS["hermes_ops"], {"renderer_schema": 1}
+    )
+    assert edits == [{"content": "Hermes 运维"}]
+
+
+def test_edit_failure_does_not_persist_new_render_hash(tmp_path):
+    async def fetch_message(*ids):
+        return Message()
+
+    async def edit_message(message, payload):
+        raise RuntimeError("edit failed")
+
+    manager = ConsoleManager(
+        state_path=tmp_path / "state.json", bot_user_id="bot",
+        fetch_message=fetch_message, edit_message=edit_message,
+    )
+    old = _entry()
+    manager.write_state({"home": old})
+
+    result = asyncio.run(manager.upsert(
+        {"home": CONSOLE_LAYOUTS["home"]},
+        lambda *_: RenderedConsole(
+            payload={"content": "Home"},
+            fingerprint={"renderer_schema": 2},
+        ),
+    ))["home"]
+
+    assert result == manager_module.UpsertResult("failed", "edit-failed")
+    assert manager.load_state()["home"] == old
 
 
 def test_missing_message_is_stale_and_never_sent(tmp_path):

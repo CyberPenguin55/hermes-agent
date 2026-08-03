@@ -50,7 +50,10 @@ class ConsoleState:
             "layout_hash",
             "console_type",
         }
-        if set(value) != required or value.get("schema_version") != STATE_SCHEMA_VERSION:
+        if set(value) != required:
+            return None
+        schema_version = value.get("schema_version")
+        if type(schema_version) is not int or schema_version != STATE_SCHEMA_VERSION:
             return None
         if not all(isinstance(value[key], str) for key in required - {"schema_version"}):
             return None
@@ -63,6 +66,18 @@ class UpsertResult:
 
     status: str
     reason: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class RenderedConsole:
+    """Rendered payload plus the JSON-safe inputs that determine it.
+
+    The manager combines ``fingerprint`` with the layout. The payload itself,
+    especially a ``discord.ui.View``, is deliberately never hashed.
+    """
+
+    payload: Any
+    fingerprint: Any
 
 
 def _jsonable(value: Any) -> Any:
@@ -83,6 +98,20 @@ def layout_hash(layout: Any) -> str:
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def render_hash(layout: Any, fingerprint: Any) -> str:
+    """Hash layout and caller-provided JSON-safe render context canonically."""
+
+    encoded = json.dumps(
+        {"layout": _jsonable(layout), "render_context": fingerprint},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -122,7 +151,11 @@ class ConsoleManager:
             raw = json.loads(self.state_path.read_text(encoding="utf-8"))
         except (FileNotFoundError, OSError, UnicodeDecodeError, json.JSONDecodeError):
             return {}
-        if not isinstance(raw, dict) or raw.get("schema_version") != STATE_SCHEMA_VERSION:
+        if (
+            not isinstance(raw, dict)
+            or type(raw.get("schema_version")) is not int
+            or raw["schema_version"] != STATE_SCHEMA_VERSION
+        ):
             return {}
         consoles = raw.get("consoles")
         if not isinstance(consoles, dict):
@@ -190,15 +223,32 @@ class ConsoleManager:
                 results[console_type] = UpsertResult("stale", "wrong-author")
                 continue
 
-            digest = layout_hash(layout)
+            try:
+                rendered = render_payload(console_type, layout)
+                if inspect.isawaitable(rendered):
+                    rendered = await rendered
+            except Exception:
+                results[console_type] = UpsertResult("failed", "renderer-failed")
+                continue
+
+            if isinstance(rendered, RenderedConsole):
+                payload = rendered.payload
+                try:
+                    digest = render_hash(layout, rendered.fingerprint)
+                except (TypeError, ValueError, OverflowError):
+                    results[console_type] = UpsertResult("failed", "fingerprint-failed")
+                    continue
+            else:
+                # Compatibility for payloads whose complete semantics are the
+                # layout. Context-sensitive renderers return RenderedConsole.
+                payload = rendered
+                digest = layout_hash(layout)
+
             if old.layout_hash == digest:
                 results[console_type] = UpsertResult("unchanged")
                 continue
 
             try:
-                payload = render_payload(console_type, layout)
-                if inspect.isawaitable(payload):
-                    payload = await payload
                 await self.edit_message(message, payload)
             except Exception:
                 results[console_type] = UpsertResult("failed", "edit-failed")
@@ -218,8 +268,10 @@ __all__ = [
     "ConsoleState",
     "EditMessage",
     "FetchMessage",
+    "RenderedConsole",
     "RenderPayload",
     "STATE_SCHEMA_VERSION",
     "UpsertResult",
     "layout_hash",
+    "render_hash",
 ]
