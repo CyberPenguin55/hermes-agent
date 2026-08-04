@@ -178,7 +178,7 @@ asyncio.run(run())
 ''')
 
 
-def test_more_category_is_ephemeral_information_only_and_disabled_replay_is_acknowledged():
+def test_more_category_is_ephemeral_information_only():
     _probe('''
 async def run():
     adapter = Adapter()
@@ -189,13 +189,63 @@ async def run():
     assert kwargs["ephemeral"] is True
     assert "/new" in content and "/resume" in content
     assert adapter.dispatched == []
+asyncio.run(run())
+''')
 
-    branch = interaction()
-    await router(branch, "mihoyo_wiki", "branch-thread")
-    assert adapter.dispatched == [] and adapter.threads == []
-    assert branch.response.sent[0][1]["ephemeral"] is True
-    assert "unavailable" in branch.response.sent[0][0].lower()
-    assert branch.response.modals == []
+
+def test_disabled_action_is_acknowledged_without_execution():
+    _probe('''
+async def run():
+    import dataclasses
+    original = actions.CONSOLE_LAYOUTS["mihoyo_wiki"]
+    disabled_action = dataclasses.replace(
+        next(a for a in original.channel_actions if a.action == "branch-thread"),
+        disabled=True,
+    )
+    patched = dataclasses.replace(
+        original,
+        channel_actions=tuple(
+            disabled_action if a.action == "branch-thread" else a
+            for a in original.channel_actions
+        ),
+    )
+    actions.CONSOLE_LAYOUTS = dict(actions.CONSOLE_LAYOUTS, mihoyo_wiki=patched)
+    try:
+        adapter = Adapter()
+        router = ConsoleActionRouter(adapter)
+        i = interaction()
+        await router(i, "mihoyo_wiki", "branch-thread")
+        assert adapter.dispatched == [] and adapter.threads == []
+        assert i.response.sent[0][1]["ephemeral"] is True
+        assert "unavailable" in i.response.sent[0][0].lower()
+        assert i.response.modals == []
+    finally:
+        actions.CONSOLE_LAYOUTS = dict(actions.CONSOLE_LAYOUTS, mihoyo_wiki=original)
+asyncio.run(run())
+''')
+
+
+def test_branch_thread_action_shows_modal_and_dispatches_branch_command():
+    _probe('''
+async def run():
+    adapter = Adapter()
+    router = ConsoleActionRouter(adapter)
+    original = interaction()
+    await router(original, "mihoyo_wiki", "branch-thread")
+    modal = original.response.modals[0]
+    assert isinstance(modal, BranchThreadModal)
+
+    submit = interaction()
+    modal.branch_name._value = "  调研分支  "
+    await modal.on_submit(submit)
+    assert adapter.dispatched[-1][1] == "/branch-thread 调研分支"
+
+    empty = interaction()
+    modal.branch_name._value = "   "
+    count = len(adapter.dispatched)
+    await modal.on_submit(empty)
+    assert len(adapter.dispatched) == count
+    assert empty.response.sent[0][1]["ephemeral"] is True
 asyncio.run(run())
 ''')
 
@@ -239,9 +289,26 @@ async def run():
     assert i.response.sent == []
     assert i.followup.sent[0][1]["ephemeral"] is True
 
-    no_followup = interaction(response_done=True, with_followup=False)
-    await router(no_followup, "mihoyo_wiki", "branch-thread")
-    assert no_followup.response.sent == []
-    assert adapter.auth == [] and adapter.dispatched == [] and adapter.threads == []
+    import dataclasses
+    original = actions.CONSOLE_LAYOUTS["mihoyo_wiki"]
+    disabled_action = dataclasses.replace(
+        next(a for a in original.channel_actions if a.action == "branch-thread"),
+        disabled=True,
+    )
+    patched = dataclasses.replace(
+        original,
+        channel_actions=tuple(
+            disabled_action if a.action == "branch-thread" else a
+            for a in original.channel_actions
+        ),
+    )
+    actions.CONSOLE_LAYOUTS = dict(actions.CONSOLE_LAYOUTS, mihoyo_wiki=patched)
+    try:
+        no_followup = interaction(response_done=True, with_followup=False)
+        await router(no_followup, "mihoyo_wiki", "branch-thread")
+        assert no_followup.response.sent == []
+        assert adapter.auth == [] and adapter.dispatched == [] and adapter.threads == []
+    finally:
+        actions.CONSOLE_LAYOUTS = dict(actions.CONSOLE_LAYOUTS, mihoyo_wiki=original)
 asyncio.run(run())
 ''')

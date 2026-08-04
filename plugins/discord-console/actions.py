@@ -110,6 +110,34 @@ class NewThreadModal(discord.ui.Modal):
         await self.adapter.open_thread(interaction, name, starter, 1440)
 
 
+class BranchThreadModal(discord.ui.Modal):
+    """Collect the branch name and dispatch /branch-thread through the gateway.
+
+    The dual-active branch itself (fork + thread creation + bind) runs in the
+    Gateway orchestration layer; this modal only collects the name and routes
+    the command through the component-safe console dispatch.
+    """
+
+    branch_name = discord.ui.TextInput(
+        label="Branch name", required=True, max_length=100,
+    )
+
+    def __init__(self, adapter: Any) -> None:
+        super().__init__(title="Branch into a new Thread")
+        self.adapter = adapter
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        name = str(self.branch_name.value or "").strip()
+        if not name:
+            await interaction.response.send_message(
+                "Please enter a non-empty branch name.", ephemeral=True,
+            )
+            return
+        await self.adapter.dispatch_console_component_command(
+            interaction, f"/branch-thread {name}",
+        )
+
+
 class ConsoleConfirmView(discord.ui.View):
     """Single-use, invoker-bound confirmation for a console command."""
 
@@ -213,6 +241,12 @@ class ConsoleActionRouter:
             if not await self.adapter.check_console_authorization(interaction, "/thread"):
                 return
             await interaction.response.send_modal(NewThreadModal(self.adapter))
+            return
+
+        if action == "branch-thread":
+            if not await self.adapter.check_console_authorization(interaction, "/branch-thread"):
+                return
+            await interaction.response.send_modal(BranchThreadModal(self.adapter))
             return
 
         confirmation = _CONFIRMATIONS.get(action)

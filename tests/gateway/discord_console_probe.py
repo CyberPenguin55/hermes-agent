@@ -16,6 +16,7 @@ actions = importlib.import_module("plugins.discord-console.actions")
 ConsoleActionRouter = actions.ConsoleActionRouter
 ConsoleCommandModal = actions.ConsoleCommandModal
 NewThreadModal = actions.NewThreadModal
+BranchThreadModal = actions.BranchThreadModal
 DiscordAdapter = importlib.import_module("plugins.platforms.discord.adapter").DiscordAdapter
 
 class Response:

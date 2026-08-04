@@ -36,12 +36,14 @@ __all__ = [
     "ConsoleActionRouter", "ConsoleCommandModal", "ConsoleConfirmView", "ConsoleManager",
     "ConsolePayload", "ConsoleService", "ConsoleState", "ConsoleView", "DiscordConsoleCapability",
     "MORE_CATEGORIES", "MoreCategory", "MoreMenu", "NavLink", "NewThreadModal",
+    "BranchThreadModal",
     "RenderedConsole", "STATE_SCHEMA_VERSION", "StateUpdater", "UpsertResult",
     "layout_hash", "render_hash",
 ]
 
 _ACTION_EXPORTS = {
     "ConsoleActionRouter", "ConsoleCommandModal", "ConsoleConfirmView", "NewThreadModal",
+    "BranchThreadModal",
 }
 
 

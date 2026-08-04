@@ -229,7 +229,7 @@ def test_new_thread_actions_preserve_discord_native_thread_semantics():
     )
 
 
-def test_mihoyo_branch_thread_is_disabled_and_has_no_execution_callback():
+def test_mihoyo_branch_thread_is_enabled_and_routes_through_handler():
     _run_real_discord_probe(
         """
         layout_action = next(
@@ -237,7 +237,7 @@ def test_mihoyo_branch_thread_is_disabled_and_has_no_execution_callback():
             if action.action == "branch-thread"
         )
         assert isinstance(layout_action, ActionDef)
-        assert layout_action.disabled is True
+        assert layout_action.disabled is False
         assert layout_action.command is None
 
         view = ConsoleView("mihoyo_wiki", nav_urls=NAV_URLS)
@@ -245,8 +245,18 @@ def test_mihoyo_branch_thread_is_disabled_and_has_no_execution_callback():
             item for item in view.children
             if getattr(item, "custom_id", None) == "dc:mihoyo_wiki:branch-thread"
         )
-        assert branch.disabled is True
-        assert branch.handler is None
-        assert type(branch).callback is discord.ui.Button.callback
+        assert type(branch).__name__ == "ConsoleActionButton"
+        assert branch.disabled is False
+
+        calls = []
+        async def _handler(interaction, console_type, action):
+            calls.append((console_type, action))
+        wired = ConsoleView("mihoyo_wiki", nav_urls=NAV_URLS, handler=_handler)
+        wired_branch = next(
+            item for item in wired.children
+            if getattr(item, "custom_id", None) == "dc:mihoyo_wiki:branch-thread"
+        )
+        asyncio.run(wired_branch.callback(None))
+        assert calls == [("mihoyo_wiki", "branch-thread")]
         """
     )

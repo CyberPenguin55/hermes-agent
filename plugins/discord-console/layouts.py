@@ -112,7 +112,7 @@ CONSOLE_LAYOUTS = {
         (NavLink("Home", "home"), NavLink("Hermes 运维", "hermes_ops"), NavLink("Mac 运维", "mac_ops")),
         (
             ActionDef("新 Thread", "new-thread", None, "为新工作开启一个 Thread。"),
-            ActionDef("分支 Thread", "branch-thread", None, "Phase 2 前不可用且不会执行命令。", disabled=True),
+            ActionDef("分支 Thread", "branch-thread", None, "从当前会话分出带完整历史的新 Thread。"),
             ActionDef("后台任务", "background", "/background", "通过输入窗口并行执行另一项工作。"),
             ActionDef("追加队列", "queue", "/queue", "通过输入窗口向当前运行追加工作。"),
             ActionDef("调整方向", "steer", "/steer", "通过输入窗口调整当前运行方向。"),
