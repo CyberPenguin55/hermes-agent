@@ -98,7 +98,7 @@ gateway:
     thread_failed:         "Session forked, but creating the Discord thread failed: {error}\nFork kept as evidence: `{fork}`"
     bind_failed:           "Thread created and session forked, but binding failed. Fork kept as evidence: `{fork}` — the thread stays in place; nothing was rolled back or deleted."
     bind_failed_marker:    "⚠️ This thread was created for branch **{name}**, but session binding failed. The fork is preserved as evidence; this thread is NOT connected to the branched session."
-    provenance:            "⑂ Branched from {origin}\nThis thread is an independent fork of the original session — both stay active.\nOriginal: `{parent}`\nFork: `{fork}`"
+    provenance:            "⑂ Branched from {origin}\n**{name}** is an independent fork of the original session — both stay active.\nOriginal: `{parent}`\nFork: `{fork}`"
     forum_starter:         "🌱 Branch thread created by Hermes — binding session…"
     success:               "⑂ Branched to <#{thread_id}> — the original session continues here unchanged; the new thread carries a full copy."
 

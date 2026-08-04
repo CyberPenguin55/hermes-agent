@@ -3322,7 +3322,7 @@ class GatewaySlashCommandsMixin:
         if not ok:
             logger.warning("branch-thread provenance post failed for thread %s", info["thread_id"])
 
-        return t("gateway.branch_thread.success", name=branch_name, thread_id=info["thread_id"])
+        return t("gateway.branch_thread.success", thread_id=info["thread_id"])
 
     async def _handle_credits_command(self, event: MessageEvent) -> str:
         """Handle /credits -- show Nous credit balance and the top-up handoff.

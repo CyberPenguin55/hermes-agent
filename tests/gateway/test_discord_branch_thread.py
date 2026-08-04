@@ -342,7 +342,8 @@ class TestBranchThreadOrchestration:
 
         out = await runner._handle_branch_thread_command(event)
 
-        assert out
+        from agent.i18n import t as _t
+        assert out == _t("gateway.branch_thread.dm_rejected")
         assert adapter.create_branch_thread.await_count == 0
         rows = store._db._conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
         assert rows == 0

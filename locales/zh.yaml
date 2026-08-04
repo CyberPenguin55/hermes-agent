@@ -72,7 +72,7 @@ gateway:
     create_failed:         "创建分支失败：{error}"
     switch_failed:         "分支已创建，但无法切换到它。"
     branched_one:          "⑂ 已分支到 **{title}**（已复制 {count} 条消息）\n原始：`{parent}`\n分支：`{new}`\n使用 `/resume` 切换回原始会话。"
-    branched_many:          "⑂ 已分支到 **{title}**（已复制 {count} 条消息）\n原始：`{parent}`\n分支：`{new}`\n使用 `/resume` 切换回原始会话。"
+    branched_many:         "⑂ 已分支到 **{title}**（已复制 {count} 条消息）\n原始：`{parent}`\n分支：`{new}`\n使用 `/resume` 切换回原始会话。"
 
   branch_thread:
     usage:                 "用法：`/branch-thread <名称>` — 把当前会话分支到新 Thread（双活）。"
@@ -83,7 +83,7 @@ gateway:
     thread_failed:         "会话已分支，但创建 Discord Thread 失败：{error}\n分支已保留为证据：`{fork}`"
     bind_failed:           "Thread 已创建、会话已分支，但绑定失败。分支保留为证据：`{fork}` — Thread 保持原样，未做任何回滚删除。"
     bind_failed_marker:    "⚠️ 本 Thread 为分支 **{name}** 而创建，但 session 绑定失败。分支已保留为证据；本 Thread 未连接到分支会话。"
-    provenance:            "⑂ 分支自 {origin}\n本 Thread 是原会话的独立分支 — 两侧同时保持活跃。\n原会话：`{parent}`\n分支：`{fork}`"
+    provenance:            "⑂ 分支自 {origin}\n**{name}** 是原会话的独立分支 — 两侧同时保持活跃。\n原会话：`{parent}`\n分支：`{fork}`"
     forum_starter:         "🌱 Hermes 分支 Thread 已创建 — 正在绑定 session…"
     success:               "⑂ 已分支到 <#{thread_id}> — 原会话在此保持不变；新 Thread 携带完整副本。"
 
