@@ -12,13 +12,17 @@ module's own ``discord`` namespace types, or plain objects for text
 channels.
 """
 
+import json
 import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from gateway.config import PlatformConfig
+import hermes_state
+from gateway.config import GatewayConfig, Platform, PlatformConfig
+from gateway.platforms.base import MessageEvent
+from gateway.session import SessionSource, SessionStore
 
 import plugins.platforms.discord.adapter as discord_adapter_module
 from plugins.platforms.discord.adapter import DiscordAdapter
@@ -266,3 +270,200 @@ class TestPostBranchProvenance:
         ok = await adapter.post_branch_provenance("nope", "content")
 
         assert ok is False
+
+
+# =====================================================================
+# Gateway orchestration: _handle_branch_thread_command
+# =====================================================================
+
+
+def _orch_source(chat_type="group", chat_id="1001", user_id="u1", guild_id="555"):
+    return SessionSource(
+        platform=Platform.DISCORD,
+        chat_id=chat_id,
+        chat_name="ops",
+        chat_type=chat_type,
+        user_id=user_id,
+        user_name="tester",
+        guild_id=guild_id,
+        thread_id=chat_id if chat_type == "thread" else None,
+    )
+
+
+def _make_orch_runner(tmp_path, monkeypatch):
+    """GatewayRunner shell with real SessionStore/SessionDB + fake Discord adapter."""
+    monkeypatch.setattr(hermes_state, "DEFAULT_DB_PATH", tmp_path / "state.db")
+    from gateway.run import GatewayRunner
+
+    runner = object.__new__(GatewayRunner)
+    runner.config = {"model": {"default": "test-model"}}
+    store = SessionStore(sessions_dir=tmp_path, config=GatewayConfig())
+    runner.session_store = store
+    runner._session_db = store._db
+
+    adapter = MagicMock()
+    adapter.create_branch_thread = AsyncMock(
+        return_value={
+            "success": True,
+            "thread_id": "9999",
+            "thread_name": "my-branch",
+            "parent_channel_id": "1001",
+            "guild_id": "555",
+            "kind": "text_child",
+        }
+    )
+    adapter.post_branch_provenance = AsyncMock(return_value=True)
+    adapter.build_source = lambda **kw: SessionSource(platform=Platform.DISCORD, **kw)
+    runner.adapters = {Platform.DISCORD: adapter}
+    runner._evict_cached_agent = MagicMock()
+    return runner, store, adapter
+
+
+def _seed_original(store, source):
+    """Original session via the real get_or_create path + two messages."""
+    entry = store.get_or_create_session(source)
+    store._db.append_message(entry.session_id, role="user", content="hello")
+    store._db.append_message(entry.session_id, role="assistant", content="world")
+    return entry
+
+
+def _fork_row(db):
+    return db._conn.execute(
+        "SELECT * FROM sessions WHERE parent_session_id IS NOT NULL"
+    ).fetchone()
+
+
+class TestBranchThreadOrchestration:
+    @pytest.mark.asyncio
+    async def test_orchestration_dm_rejected(self, tmp_path, monkeypatch):
+        source = _orch_source(chat_type="dm", chat_id="dm-1")
+        runner, store, adapter = _make_orch_runner(tmp_path, monkeypatch)
+        event = MessageEvent(text="/branch-thread x", source=source)
+
+        out = await runner._handle_branch_thread_command(event)
+
+        assert out
+        assert adapter.create_branch_thread.await_count == 0
+        rows = store._db._conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+        assert rows == 0
+
+    @pytest.mark.asyncio
+    async def test_orchestration_empty_name(self, tmp_path, monkeypatch):
+        source = _orch_source()
+        runner, store, adapter = _make_orch_runner(tmp_path, monkeypatch)
+        event = MessageEvent(text="/branch-thread", source=source)
+
+        out = await runner._handle_branch_thread_command(event)
+
+        assert "branch-thread" in out
+        assert adapter.create_branch_thread.await_count == 0
+        rows = store._db._conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+        assert rows == 0
+
+    @pytest.mark.asyncio
+    async def test_orchestration_no_conversation(self, tmp_path, monkeypatch):
+        source = _orch_source()
+        runner, store, adapter = _make_orch_runner(tmp_path, monkeypatch)
+        store.get_or_create_session(source)  # session row exists, zero messages
+        event = MessageEvent(text="/branch-thread x", source=source)
+
+        out = await runner._handle_branch_thread_command(event)
+
+        assert out
+        assert adapter.create_branch_thread.await_count == 0
+        assert _fork_row(store._db) is None
+
+
+    @pytest.mark.asyncio
+    async def test_orchestration_happy_path(self, tmp_path, monkeypatch):
+        source = _orch_source()
+        runner, store, adapter = _make_orch_runner(tmp_path, monkeypatch)
+        entry = _seed_original(store, source)
+        old_key = runner._session_key_for_source(source)
+        event = MessageEvent(text="/branch-thread my-branch", source=source)
+
+        out = await runner._handle_branch_thread_command(event)
+
+        fork = _fork_row(store._db)
+        assert fork is not None
+        assert fork["parent_session_id"] == entry.session_id
+        cfg = json.loads(fork["model_config"])
+        assert cfg["_branched_from"] == entry.session_id
+        assert fork["title"] == "my-branch"
+        assert fork["message_count"] == 2
+
+        new_key = runner._session_key_for_source(
+            adapter.build_source(
+                chat_id="9999", chat_type="thread", thread_id="9999",
+                parent_chat_id="1001", guild_id="555",
+                user_id="u1", user_name="tester",
+            )
+        )
+        assert store._entries[new_key].session_id == fork["id"]
+        assert store._entries[old_key].session_id == entry.session_id
+
+        runner._evict_cached_agent.assert_called_once_with(new_key)
+        adapter.post_branch_provenance.assert_awaited_once()
+        prov = adapter.post_branch_provenance.await_args
+        assert prov.args[0] == "9999"
+        assert entry.session_id in prov.args[1]
+        assert "<#9999>" in out
+
+    @pytest.mark.asyncio
+    async def test_orchestration_fork_failure_fail_closed(self, tmp_path, monkeypatch):
+        source = _orch_source()
+        runner, store, adapter = _make_orch_runner(tmp_path, monkeypatch)
+        _seed_original(store, source)
+        runner._session_db = MagicMock()
+        runner._session_db.fork_session.side_effect = RuntimeError("db boom")
+        event = MessageEvent(text="/branch-thread x", source=source)
+
+        out = await runner._handle_branch_thread_command(event)
+
+        assert "db boom" in out
+        assert adapter.create_branch_thread.await_count == 0
+
+    @pytest.mark.asyncio
+    async def test_orchestration_thread_failure_marks_fork(self, tmp_path, monkeypatch):
+        source = _orch_source()
+        runner, store, adapter = _make_orch_runner(tmp_path, monkeypatch)
+        _seed_original(store, source)
+        adapter.create_branch_thread = AsyncMock(return_value={"error": "perm denied"})
+        event = MessageEvent(text="/branch-thread x", source=source)
+
+        out = await runner._handle_branch_thread_command(event)
+
+        fork = _fork_row(store._db)
+        assert fork is not None
+        cfg = json.loads(fork["model_config"])
+        assert cfg.get("_branch_thread_error") == "perm denied"
+        assert fork["id"] in out
+        assert adapter.post_branch_provenance.await_count == 0
+
+    @pytest.mark.asyncio
+    async def test_orchestration_bind_failure_keeps_evidence(self, tmp_path, monkeypatch):
+        source = _orch_source()
+        runner, store, adapter = _make_orch_runner(tmp_path, monkeypatch)
+        _seed_original(store, source)
+        store.bind_existing_session = MagicMock(side_effect=RuntimeError("bind boom"))
+        event = MessageEvent(text="/branch-thread x", source=source)
+
+        out = await runner._handle_branch_thread_command(event)
+
+        fork = _fork_row(store._db)
+        cfg = json.loads(fork["model_config"])
+        assert cfg.get("_branch_thread_error") == "bind_failed"
+        assert adapter.post_branch_provenance.await_count == 1
+        assert fork["id"] in out
+
+    @pytest.mark.asyncio
+    async def test_orchestration_provenance_failure_still_succeeds(self, tmp_path, monkeypatch):
+        source = _orch_source()
+        runner, store, adapter = _make_orch_runner(tmp_path, monkeypatch)
+        _seed_original(store, source)
+        adapter.post_branch_provenance = AsyncMock(return_value=False)
+        event = MessageEvent(text="/branch-thread x", source=source)
+
+        out = await runner._handle_branch_thread_command(event)
+
+        assert "<#9999>" in out

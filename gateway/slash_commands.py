@@ -3206,6 +3206,124 @@ class GatewaySlashCommandsMixin:
         key = "gateway.branch.branched_one" if msg_count == 1 else "gateway.branch.branched_many"
         return t(key, title=branch_title, count=msg_count, parent=parent_session_id, new=new_session_id)
 
+    async def _handle_branch_thread_command(self, event: MessageEvent) -> str:
+        """Handle /branch-thread <name> — fork this session into a new Discord thread.
+
+        Dual-active branch: the invoking channel/thread keeps its original
+        session binding; a new Discord thread (or forum sibling post) is
+        created and explicitly bound to an atomically-forked session copy.
+        Both locations stay independently conversational.
+
+        Failure semantics: fork is fail-closed (no partial copy); a created
+        remote thread is never deleted as rollback — failures mark the fork's
+        ``model_config._branch_thread_error`` and preserve evidence instead.
+
+        Race note: ``bind_existing_session`` may displace an auto-created
+        session if the user typed in the fresh thread before the bind landed.
+        That displace assumes the displaced session is referenced only by the
+        new thread's key (Phase 2 binds each new thread key to its own fork,
+        so the assumption holds). If a future flow ever shares one session_id
+        across multiple keys, re-audit the displace semantics first.
+        """
+        import json as _json
+        import uuid as _uuid
+
+        if not self._session_db:
+            from hermes_state import format_session_db_unavailable
+            return format_session_db_unavailable(prefix=t("gateway.shared.session_db_unavailable_prefix"))
+
+        source = event.source
+        branch_name = event.get_command_args().strip()
+        if not branch_name:
+            return t("gateway.branch_thread.usage")
+        if source.chat_type == "dm":
+            return t("gateway.branch_thread.dm_rejected")
+
+        old_key = self._session_key_for_source(source)
+        old_entry = self.session_store.get_or_create_session(source)
+        history = self.session_store.load_transcript(old_entry.session_id)
+        if not history:
+            return t("gateway.branch_thread.no_conversation")
+
+        from datetime import datetime as _dt
+        new_session_id = f"{_dt.now().strftime('%Y%m%d_%H%M%S')}_{_uuid.uuid4().hex[:6]}"
+
+        try:
+            self._session_db.fork_session(
+                parent_session_id=old_entry.session_id,
+                new_session_id=new_session_id,
+                source=source.platform.value if source.platform else "gateway",
+                title=branch_name,
+                model=(self.config.get("model", {}) or {}).get("default") if isinstance(self.config, dict) else None,
+            )
+        except Exception as e:
+            logger.error("Failed to fork session for branch-thread: %s", e)
+            return t("gateway.branch_thread.fork_failed", error=e)
+
+        adapter = self.adapters.get(Platform.DISCORD) if getattr(self, "adapters", None) else None
+        if adapter is None:
+            return t("gateway.branch_thread.adapter_unavailable")
+
+        def _mark_fork_error(error: str) -> None:
+            """Best-effort evidence marker on the orphaned fork session."""
+            try:
+                row = self._session_db.get_session(new_session_id)
+                cfg = _json.loads(row["model_config"]) if row and row["model_config"] else {}
+                cfg["_branch_thread_error"] = error
+                self._session_db.update_session_meta(new_session_id, _json.dumps(cfg))
+            except Exception:
+                logger.debug("Failed to mark branch-thread error on %s", new_session_id, exc_info=True)
+
+        info = await adapter.create_branch_thread(
+            source,
+            name=branch_name,
+            forum_starter=t("gateway.branch_thread.forum_starter"),
+        )
+        if not info.get("success"):
+            _mark_fork_error(str(info.get("error", "thread_create_failed")))
+            return t("gateway.branch_thread.thread_failed",
+                     error=info.get("error", "unknown"), fork=new_session_id)
+
+        new_source = adapter.build_source(
+            chat_id=info["thread_id"],
+            chat_type="thread",
+            thread_id=info["thread_id"],
+            parent_chat_id=info["parent_channel_id"],
+            guild_id=info.get("guild_id"),
+            user_id=source.user_id,
+            user_name=source.user_name,
+        )
+        new_key = self._session_key_for_source(new_source)
+        try:
+            self.session_store.bind_existing_session(new_key, new_session_id, new_source)
+        except Exception as e:
+            logger.error("branch-thread bind failed: %s", e)
+            _mark_fork_error("bind_failed")
+            await adapter.post_branch_provenance(
+                info["thread_id"], t("gateway.branch_thread.bind_failed_marker", name=branch_name)
+            )
+            return t("gateway.branch_thread.bind_failed", fork=new_session_id)
+
+        # Defensive: the new key should not have a cached agent yet.
+        self._evict_cached_agent(new_key)
+
+        if source.guild_id:
+            origin_link = f"https://discord.com/channels/{source.guild_id}/{source.chat_id}"
+        else:
+            origin_link = f"<#{source.chat_id}>"
+        provenance = t(
+            "gateway.branch_thread.provenance",
+            name=branch_name,
+            origin=origin_link,
+            parent=old_entry.session_id,
+            fork=new_session_id,
+        )
+        ok = await adapter.post_branch_provenance(info["thread_id"], provenance)
+        if not ok:
+            logger.warning("branch-thread provenance post failed for thread %s", info["thread_id"])
+
+        return t("gateway.branch_thread.success", name=branch_name, thread_id=info["thread_id"])
+
     async def _handle_credits_command(self, event: MessageEvent) -> str:
         """Handle /credits -- show Nous credit balance and the top-up handoff.
 

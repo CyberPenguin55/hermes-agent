@@ -8201,6 +8201,9 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
         if canonical == "branch":
             return await self._handle_branch_command(event)
 
+        if canonical == "branch-thread":
+            return await self._handle_branch_thread_command(event)
+
         if canonical == "rollback":
             return await self._handle_rollback_command(event)
 

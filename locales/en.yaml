@@ -89,6 +89,19 @@ gateway:
     branched_one:          "⑂ Branched to **{title}** ({count} message copied)\nOriginal: `{parent}`\nBranch: `{new}`\nUse `/resume` to switch back to the original."
     branched_many:         "⑂ Branched to **{title}** ({count} messages copied)\nOriginal: `{parent}`\nBranch: `{new}`\nUse `/resume` to switch back to the original."
 
+  branch_thread:
+    usage:                 "Usage: `/branch-thread <name>` — fork this session into a new thread (dual-active)."
+    dm_rejected:           "Branch threads can only be created from server channels or threads, not DMs."
+    no_conversation:       "No conversation to branch — send a message first."
+    fork_failed:           "Failed to fork the session: {error}"
+    adapter_unavailable:   "Discord adapter is not available in this context."
+    thread_failed:         "Session forked, but creating the Discord thread failed: {error}\nFork kept as evidence: `{fork}`"
+    bind_failed:           "Thread created and session forked, but binding failed. Fork kept as evidence: `{fork}` — the thread stays in place; nothing was rolled back or deleted."
+    bind_failed_marker:    "⚠️ This thread was created for branch **{name}**, but session binding failed. The fork is preserved as evidence; this thread is NOT connected to the branched session."
+    provenance:            "⑂ Branched from {origin}\nThis thread is an independent fork of the original session — both stay active.\nOriginal: `{parent}`\nFork: `{fork}`"
+    forum_starter:         "🌱 Branch thread created by Hermes — binding session…"
+    success:               "⑂ Branched to <#{thread_id}> — the original session continues here unchanged; the new thread carries a full copy."
+
   commands:
     usage:                 "Usage: `/commands [page]`"
     skill_header:          "⚡ **Skill Commands**:"
