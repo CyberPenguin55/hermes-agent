@@ -1050,3 +1050,41 @@ def test_register_skill_command_autocomplete_filters_by_name_and_description(ada
     # via direct function call in the real-discord integration path.
     assert skill_cmd.callback is not None
 
+
+
+# ------------------------------------------------------------------
+# /branch-thread via COMMAND_REGISTRY auto-registration
+# ------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_branch_thread_auto_registered_on_tree(adapter):
+    """branch-thread reaches the Discord tree through the COMMAND_REGISTRY
+    auto-registration path (no manual tree.command entry — extend, not duplicate)."""
+    adapter._register_slash_commands()
+    names = {cmd.name for cmd in adapter._client.tree.get_commands()}
+    assert "branch-thread" in names
+
+
+@pytest.mark.asyncio
+async def test_branch_thread_auto_command_dispatches_with_name(adapter):
+    adapter._register_slash_commands()
+    command = adapter._client.tree.commands["branch-thread"]
+    adapter._run_simple_slash = AsyncMock()
+    interaction = SimpleNamespace()
+
+    await command.callback(interaction, args="my-branch")
+
+    adapter._run_simple_slash.assert_awaited_once_with(interaction, "/branch-thread my-branch")
+
+
+@pytest.mark.asyncio
+async def test_branch_thread_auto_command_without_name_routes_to_usage(adapter):
+    adapter._register_slash_commands()
+    command = adapter._client.tree.commands["branch-thread"]
+    adapter._run_simple_slash = AsyncMock()
+    interaction = SimpleNamespace()
+
+    await command.callback(interaction, args="")
+
+    adapter._run_simple_slash.assert_awaited_once_with(interaction, "/branch-thread")
