@@ -1323,6 +1323,68 @@ class SessionStore:
 
         return new_entry
 
+    def bind_existing_session(
+        self,
+        session_key: str,
+        session_id: str,
+        source: SessionSource,
+    ) -> Optional[SessionEntry]:
+        """Bind ``session_key`` to an already-existing session ID.
+
+        Used by Branch-Thread dual-live: the original key keeps mapping the
+        original session untouched while a new key is explicitly bound to the
+        fork session.  Unlike :meth:`switch_session` this never ends or
+        reopens the *target* session, never clears safety state, and never
+        touches any other key's mapping.
+
+        Behavior:
+        * Key absent -> create a fresh entry pointing at ``session_id``.
+        * Key already bound to ``session_id`` -> idempotent no-op returning
+          the existing entry.
+        * Key bound to a *different* session (race: the key auto-created a
+          session before the bind landed) -> replace the entry and end the
+          displaced session with ``end_reason="branch_bind_displace"``.  The
+          displaced transcript is preserved as evidence, not deleted; a DB
+          failure is logged at debug level and never blocks the bind.
+        """
+        db_displace_session_id = None
+
+        with self._lock:
+            self._ensure_loaded_locked()
+
+            old_entry = self._entries.get(session_key)
+
+            # Idempotent: already bound to this exact session.
+            if old_entry is not None and old_entry.session_id == session_id:
+                return old_entry
+
+            if old_entry is not None:
+                db_displace_session_id = old_entry.session_id
+
+            now = _now()
+            new_entry = SessionEntry(
+                session_key=session_key,
+                session_id=session_id,
+                created_at=now,
+                updated_at=now,
+                origin=source,
+                display_name=source.chat_name,
+                platform=source.platform,
+                chat_type=source.chat_type,
+            )
+
+            self._entries[session_key] = new_entry
+            self._save()
+
+        # SQLite operations outside the lock
+        if self._db and db_displace_session_id:
+            try:
+                self._db.end_session(db_displace_session_id, "branch_bind_displace")
+            except Exception as e:
+                logger.debug("Session DB end_session failed: %s", e)
+
+        return new_entry
+
     def list_sessions(self, active_minutes: Optional[int] = None) -> List[SessionEntry]:
         """List all sessions, optionally filtered by activity."""
         with self._lock:
