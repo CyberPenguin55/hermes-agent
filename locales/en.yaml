@@ -96,7 +96,7 @@ gateway:
     fork_failed:           "Failed to fork the session: {error}"
     adapter_unavailable:   "Discord adapter is not available in this context."
     thread_failed:         "Session forked, but creating the Discord thread failed: {error}\nFork kept as evidence: `{fork}`"
-    bind_failed:           "Thread created and session forked, but binding failed. Fork kept as evidence: `{fork}` — the thread stays in place; nothing was rolled back or deleted."
+    bind_failed:           "Thread <#{thread_id}> created and session forked, but binding failed. Fork kept as evidence: `{fork}` — the thread stays in place; nothing was rolled back or deleted."
     bind_failed_marker:    "⚠️ This thread was created for branch **{name}**, but session binding failed. The fork is preserved as evidence; this thread is NOT connected to the branched session."
     provenance:            "⑂ Branched from {origin}\n**{name}** is an independent fork of the original session — both stay active.\nOriginal: `{parent}`\nFork: `{fork}`"
     forum_starter:         "🌱 Branch thread created by Hermes — binding session…"

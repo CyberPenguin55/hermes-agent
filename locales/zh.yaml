@@ -81,7 +81,7 @@ gateway:
     fork_failed:           "分支会话失败：{error}"
     adapter_unavailable:   "当前上下文没有可用的 Discord adapter。"
     thread_failed:         "会话已分支，但创建 Discord Thread 失败：{error}\n分支已保留为证据：`{fork}`"
-    bind_failed:           "Thread 已创建、会话已分支，但绑定失败。分支保留为证据：`{fork}` — Thread 保持原样，未做任何回滚删除。"
+    bind_failed:           "Thread <#{thread_id}> 已创建、会话已分支，但绑定失败。分支保留为证据：`{fork}` — Thread 保持原样，未做任何回滚删除。"
     bind_failed_marker:    "⚠️ 本 Thread 为分支 **{name}** 而创建，但 session 绑定失败。分支已保留为证据；本 Thread 未连接到分支会话。"
     provenance:            "⑂ 分支自 {origin}\n**{name}** 是原会话的独立分支 — 两侧同时保持活跃。\n原会话：`{parent}`\n分支：`{fork}`"
     forum_starter:         "🌱 Hermes 分支 Thread 已创建 — 正在绑定 session…"

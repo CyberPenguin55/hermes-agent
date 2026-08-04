@@ -456,6 +456,7 @@ class TestBranchThreadOrchestration:
         assert cfg.get("_branch_thread_error") == "bind_failed"
         assert adapter.post_branch_provenance.await_count == 1
         assert fork["id"] in out
+        assert "<#9999>" in out  # INV-9: failure copy must carry the thread link
 
     @pytest.mark.asyncio
     async def test_orchestration_provenance_failure_still_succeeds(self, tmp_path, monkeypatch):

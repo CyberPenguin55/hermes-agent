@@ -3302,7 +3302,7 @@ class GatewaySlashCommandsMixin:
             await adapter.post_branch_provenance(
                 info["thread_id"], t("gateway.branch_thread.bind_failed_marker", name=branch_name)
             )
-            return t("gateway.branch_thread.bind_failed", fork=new_session_id)
+            return t("gateway.branch_thread.bind_failed", fork=new_session_id, thread_id=info["thread_id"])
 
         # Defensive: the new key should not have a cached agent yet.
         self._evict_cached_agent(new_key)
