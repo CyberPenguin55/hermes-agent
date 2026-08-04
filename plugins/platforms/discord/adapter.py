@@ -4863,6 +4863,182 @@ class DiscordAdapter(BasePlatformAdapter):
                 )
                 return None
 
+    # ------------------------------------------------------------------
+    # Branch-thread primitives
+    # ------------------------------------------------------------------
+
+    async def create_branch_thread(
+        self,
+        source: Any,
+        *,
+        name: str,
+        forum_starter: str,
+    ) -> Dict[str, Any]:
+        """Create a Thread/Post for a session branch, anchored to *source*.
+
+        The anchor is resolved from ``source.chat_id`` and classified by
+        position:
+
+        - text channel          → child thread (kind ``text_child``)
+        - inside a text thread  → sibling thread in the parent channel
+          (kind ``thread_sibling``)
+        - inside a forum post   → sibling post in the parent forum
+          (kind ``forum_sibling``)
+        - top-level forum (defensive) → post in that forum
+          (kind ``forum_sibling``)
+        - DM                    → refused (``dm_not_supported``)
+
+        Forum paths MUST pass ``content=forum_starter`` to
+        ``ForumChannel.create_thread`` — unlike text channels, forum
+        ``create_thread`` requires starter content (see ``_send_to_forum``);
+        text/thread paths MUST NOT pass ``content`` (not accepted there).
+
+        Returns ``{success, thread_id, thread_name, parent_channel_id,
+        guild_id, kind}`` on success, or ``{error: ...}`` on failure.
+        Never raises and never sends compensating messages.
+        """
+        name = (name or "").strip()
+        if not name or len(name) > 100:
+            return {"error": "invalid_name"}
+
+        channel = None
+        chat_id = getattr(source, "chat_id", None)
+        if chat_id is not None and self._client:
+            try:
+                channel = self._client.get_channel(int(chat_id))
+            except Exception:
+                channel = None
+            if channel is None:
+                try:
+                    channel = await self._client.fetch_channel(int(chat_id))
+                except Exception:
+                    channel = None
+        if channel is None:
+            return {"error": "channel_unresolved"}
+
+        if isinstance(channel, discord.DMChannel):
+            return {"error": "dm_not_supported"}
+
+        reason = "Hermes session branch"
+        try:
+            if isinstance(channel, discord.Thread):
+                parent = self._thread_parent_channel(channel)
+                if self._is_forum_parent(parent):
+                    kind = "forum_sibling"
+                    created = await parent.create_thread(name=name, content=forum_starter)
+                    thread = created if hasattr(created, "send") else getattr(created, "thread", None)
+                    parent_channel_id = str(getattr(parent, "id", ""))
+                else:
+                    kind = "thread_sibling"
+                    thread = await parent.create_thread(
+                        name=name,
+                        auto_archive_duration=1440,
+                        reason=reason,
+                    )
+                    parent_channel_id = str(getattr(parent, "id", ""))
+            elif self._is_forum_parent(channel):
+                kind = "forum_sibling"
+                created = await channel.create_thread(name=name, content=forum_starter)
+                thread = created if hasattr(created, "send") else getattr(created, "thread", None)
+                parent_channel_id = str(getattr(channel, "id", ""))
+            else:
+                kind = "text_child"
+                thread = await channel.create_thread(
+                    name=name,
+                    auto_archive_duration=1440,
+                    reason=reason,
+                )
+                parent_channel_id = str(getattr(channel, "id", ""))
+
+            if thread is None:
+                return {"error": "thread_unresolved", "stage": "create_thread", "kind": kind}
+
+            thread_id = str(thread.id)
+            self._threads.mark(thread_id)
+            guild = getattr(channel, "guild", None)
+            guild_id = None
+            if guild is not None and getattr(guild, "id", None) is not None:
+                guild_id = str(guild.id)
+            return {
+                "success": True,
+                "thread_id": thread_id,
+                "thread_name": getattr(thread, "name", None) or name,
+                "parent_channel_id": parent_channel_id,
+                "guild_id": guild_id,
+                "kind": kind,
+            }
+        except Exception as e:
+            return {"error": str(e), "stage": "create_thread"}
+
+    async def post_branch_provenance(self, thread_id: str, content: str) -> bool:
+        """Post branch-origin provenance into a freshly created thread.
+
+        For forum posts, prefers editing the placeholder starter message
+        (``Thread.starter_message`` cache lookup, falling back to
+        ``thread.fetch_message(thread.id)`` — the starter message id equals
+        the thread id); if no starter can be obtained or the edit fails,
+        sends a follow-up message instead.  Non-forum threads simply get a
+        follow-up message.  Never raises; returns ``True`` on success.
+        """
+        try:
+            thread = None
+            if self._client:
+                try:
+                    thread = self._client.get_channel(int(thread_id))
+                except Exception:
+                    thread = None
+                if thread is None:
+                    try:
+                        thread = await self._client.fetch_channel(int(thread_id))
+                    except Exception:
+                        thread = None
+            if thread is None:
+                logger.warning(
+                    "[%s] post_branch_provenance: could not resolve thread %s",
+                    self.name,
+                    thread_id,
+                )
+                return False
+
+            parent = getattr(thread, "parent", None)
+            if self._is_forum_parent(parent):
+                starter = None
+                try:
+                    starter = getattr(thread, "starter_message", None)
+                except Exception:
+                    starter = None
+                if starter is None:
+                    fetch_message = getattr(thread, "fetch_message", None)
+                    if fetch_message is not None:
+                        try:
+                            starter = await fetch_message(thread.id)
+                        except Exception:
+                            starter = None
+                if starter is not None:
+                    try:
+                        await starter.edit(content=content)
+                        return True
+                    except Exception as e:
+                        logger.warning(
+                            "[%s] post_branch_provenance: starter edit failed for thread %s: %s",
+                            self.name,
+                            thread_id,
+                            e,
+                        )
+                await thread.send(content)
+                return True
+
+            await thread.send(content)
+            return True
+        except Exception as e:
+            logger.warning(
+                "[%s] post_branch_provenance failed for thread %s: %s",
+                self.name,
+                thread_id,
+                e,
+            )
+            return False
+
     async def create_handoff_thread(
         self,
         parent_chat_id: str,
