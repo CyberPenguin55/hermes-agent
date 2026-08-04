@@ -513,3 +513,57 @@ class TestBranchThreadOrchestration:
         called = {c[0].split(".")[0] for c in adapter.mock_calls}
         assert called == {"create_branch_thread", "post_branch_provenance"}
         assert not any("delete" in name or "archive" in name for name in called)
+
+
+class TestCreateBranchThreadCoverage:
+    """Coverage gaps flagged by commit-3 review (defensive/compat shapes)."""
+
+    @pytest.mark.asyncio
+    async def test_top_level_forum_creates_post_with_content(self):
+        adapter = _make_adapter()
+        forum = _forum(forum_id=3003)
+        new_thread = _thread(thread_id=7777)
+        forum.create_thread = AsyncMock(return_value=new_thread)
+        adapter._client.get_channel.return_value = forum
+
+        result = await adapter.create_branch_thread(
+            _source(3003), name="branch-f", forum_starter="starter content"
+        )
+
+        assert result["success"] is True
+        assert result["kind"] == "forum_sibling"
+        kwargs = forum.create_thread.await_args.kwargs
+        assert kwargs["content"] == "starter content"
+
+    @pytest.mark.asyncio
+    async def test_forum_thread_object_compat_form(self):
+        """Some discord.py shapes return an object wrapping .thread."""
+        adapter = _make_adapter()
+        forum = _forum(forum_id=3003)
+        wrapped = _thread(thread_id=6666)
+        holder = SimpleNamespace(thread=wrapped)  # no .send -> compat path
+        forum.create_thread = AsyncMock(return_value=holder)
+        adapter._client.get_channel.return_value = forum
+
+        result = await adapter.create_branch_thread(
+            _source(3003), name="branch-w", forum_starter="starter"
+        )
+
+        assert result["success"] is True
+        assert result["thread_id"] == "6666"
+        assert "6666" in adapter._threads
+
+    @pytest.mark.asyncio
+    async def test_forum_thread_unresolved_returns_structured_error(self):
+        adapter = _make_adapter()
+        forum = _forum(forum_id=3003)
+        holder = SimpleNamespace(thread=None)  # neither .send nor usable .thread
+        forum.create_thread = AsyncMock(return_value=holder)
+        adapter._client.get_channel.return_value = forum
+
+        result = await adapter.create_branch_thread(
+            _source(3003), name="branch-u", forum_starter="starter"
+        )
+
+        assert result.get("success") is not True
+        assert result["error"] == "thread_unresolved"
