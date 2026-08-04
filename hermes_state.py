@@ -1389,6 +1389,124 @@ class SessionDB:
             )
         self._execute_write(_do)
 
+    def fork_session(
+        self,
+        *,
+        parent_session_id: str,
+        new_session_id: str,
+        source: str,
+        title: str | None = None,
+        model: str | None = None,
+        model_config: dict | None = None,
+    ) -> int:
+        """Atomically fork *parent_session_id* into *new_session_id*.
+
+        Single BEGIN IMMEDIATE transaction: validate the parent, INSERT the
+        new session row, copy every message row verbatim, then recompute the
+        new row's counters from the actual copied rows. Any failure rolls the
+        whole fork back and propagates — a fork either exists completely or
+        not at all. Returns the number of copied messages.
+
+        Semantics notes:
+
+        * The new row inherits ``user_id``/``cwd`` from the parent.
+          ``model`` comes from the parent row when non-empty, else from the
+          *model* argument. ``model_config`` is the caller's dict with the
+          lineage key ``_branched_from`` forced to *parent_session_id* — the
+          primitive does not trust the caller to record lineage.
+        * The message copy is one ``INSERT ... SELECT ... ORDER BY id`` that
+          duplicates every column (including ``active``/``compacted``), so
+          compacted history survives verbatim. ``_insert_message_rows`` is
+          deliberately not used: it rewrites rows as fresh active messages.
+        * ``message_count``/``tool_call_count`` are recomputed from the
+          copied rows (``COUNT(*)`` / rows with non-NULL ``tool_calls``).
+          This differs from :meth:`append_message`, which accumulates the
+          *length* of each ``tool_calls`` list — for a fork, the recomputed
+          row-count is the source of truth.
+        * Title conflicts are resolved before the write transaction via the
+          existing :meth:`get_next_title_in_lineage` helper (``self._lock``
+          is not reentrant, so that helper cannot run inside the
+          ``_execute_write`` callback). The partial unique index
+          ``idx_sessions_title_unique`` backstops the race window: a
+          conflicting INSERT fails the whole fork instead of silently
+          overwriting. An over-long *title* makes :meth:`sanitize_title`
+          raise ``ValueError`` before any write — also fail-closed.
+        """
+        # Resolve title conflicts up front (see docstring for why this cannot
+        # happen inside the transaction).
+        clean_title = self.sanitize_title(title) if title else None
+        if clean_title:
+            with self._lock:
+                clash = self._conn.execute(
+                    "SELECT id FROM sessions WHERE title = ?", (clean_title,)
+                ).fetchone()
+            if clash is not None:
+                clean_title = self.get_next_title_in_lineage(clean_title)
+
+        def _do(conn):
+            parent = conn.execute(
+                "SELECT user_id, cwd, model FROM sessions WHERE id = ?",
+                (parent_session_id,),
+            ).fetchone()
+            if parent is None:
+                raise ValueError(
+                    f"fork_session: parent session {parent_session_id!r} does not exist"
+                )
+
+            merged_config = dict(model_config or {})
+            merged_config["_branched_from"] = parent_session_id
+            effective_model = parent["model"] or model
+
+            # Strict INSERT (no OR IGNORE): a duplicate new_session_id must
+            # raise IntegrityError and roll the whole fork back.
+            conn.execute(
+                """INSERT INTO sessions (id, source, user_id, model, model_config,
+                   parent_session_id, cwd, started_at, title)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    new_session_id,
+                    source,
+                    parent["user_id"],
+                    effective_model,
+                    json.dumps(merged_config),
+                    parent_session_id,
+                    parent["cwd"],
+                    time.time(),
+                    clean_title,
+                ),
+            )
+
+            # Verbatim single-statement copy of every message row.
+            cursor = conn.execute(
+                """INSERT INTO messages (session_id, role, content, tool_call_id,
+                   tool_calls, tool_name, timestamp, token_count, finish_reason,
+                   reasoning, reasoning_content, reasoning_details,
+                   codex_reasoning_items, codex_message_items, platform_message_id,
+                   observed, active, compacted)
+                   SELECT ?, role, content, tool_call_id, tool_calls, tool_name,
+                   timestamp, token_count, finish_reason, reasoning,
+                   reasoning_content, reasoning_details, codex_reasoning_items,
+                   codex_message_items, platform_message_id, observed, active,
+                   compacted
+                   FROM messages WHERE session_id = ? ORDER BY id""",
+                (new_session_id, parent_session_id),
+            )
+            copied = cursor.rowcount
+
+            # Recompute counters from the actual copied rows (see docstring
+            # for the tool_call_count semantic difference vs append_message).
+            conn.execute(
+                """UPDATE sessions SET
+                   message_count = (SELECT COUNT(*) FROM messages WHERE session_id = ?),
+                   tool_call_count = (SELECT COUNT(*) FROM messages
+                                      WHERE session_id = ? AND tool_calls IS NOT NULL)
+                   WHERE id = ?""",
+                (new_session_id, new_session_id, new_session_id),
+            )
+            return copied
+
+        return self._execute_write(_do)
+
     def reopen_session(self, session_id: str) -> None:
         """Clear ended_at/end_reason so a session can be resumed."""
         def _do(conn):
