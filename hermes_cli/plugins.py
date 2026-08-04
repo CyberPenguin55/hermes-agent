@@ -437,6 +437,7 @@ class PluginContext:
         handler: Callable,
         description: str = "",
         args_hint: str = "",
+        platforms: list[str] | None = None,
     ) -> None:
         """Register a slash command (e.g. ``/lcm``) available in CLI and gateway sessions.
 
@@ -454,6 +455,13 @@ class PluginContext:
         command picker. Plugin commands without ``args_hint`` register as
         parameterless in Discord and still accept trailing text when invoked
         as free-form chat.
+
+        ``platforms`` optionally scopes which gateway platforms enumerate the
+        command (e.g. ``["discord"]`` for a command backed by Discord-only
+        capabilities).  Omit it (or pass ``None``) for a platform-agnostic
+        command that appears on every gateway surface.  Scoping controls
+        enumeration/discovery only; the handler itself should still reject
+        unsupported platforms defensively.
 
         Names conflicting with built-in commands are rejected with a warning.
         """
@@ -504,6 +512,7 @@ class PluginContext:
             "description": description or "Plugin command",
             "plugin": self.manifest.name,
             "args_hint": (args_hint or "").strip(),
+            "platforms": list(platforms) if platforms else None,
         }
         logger.debug("Plugin %s registered command: /%s", self.manifest.name, clean)
 

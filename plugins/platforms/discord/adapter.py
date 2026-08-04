@@ -3955,12 +3955,13 @@ class DiscordAdapter(BasePlatformAdapter):
         # ── Plugin-registered slash commands ──
         # Plugins register via PluginContext.register_command(); we mirror
         # those into Discord's native slash picker so users get the same
-        # autocomplete UX as for built-in commands. No per-platform plugin
-        # API needed — plugin commands are platform-agnostic.
+        # autocomplete UX as for built-in commands. Commands that declared a
+        # ``platforms`` scope are only mirrored when "discord" is listed;
+        # unscoped commands are platform-agnostic and always mirrored.
         try:
             from hermes_cli.commands import _iter_plugin_command_entries
 
-            for plugin_name, plugin_desc, plugin_args_hint in _iter_plugin_command_entries():
+            for plugin_name, plugin_desc, plugin_args_hint in _iter_plugin_command_entries(platform="discord"):
                 discord_name = plugin_name.lower()[:32]
                 if discord_name in already_registered:
                     continue

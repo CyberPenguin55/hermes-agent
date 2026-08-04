@@ -119,6 +119,7 @@ def register(ctx) -> None:
         runtime.command,
         description="Install, update, inspect, or repair persistent Discord consoles",
         args_hint="install|update|status|repair",
+        platforms=["discord"],
     )
     ctx.register_hook("platform_ready", runtime.startup)
     ctx.register_disposer(runtime.dispose)

@@ -1107,7 +1107,8 @@ class TestDiscordSkillCmdKeyDispatch:
 
         with patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds), \
              patch("tools.skills_tool.SKILLS_DIR", fake_skills_dir), \
-             patch("agent.skill_utils.get_external_skills_dirs", return_value=[]):
+             patch("agent.skill_utils.get_external_skills_dirs", return_value=[]), \
+             patch("hermes_cli.plugins.get_plugin_commands", return_value={}):
             entries, hidden = discord_skill_commands(
                 max_slots=100, reserved_names=set(),
             )
@@ -1213,6 +1214,9 @@ class TestTelegramMenuCommands:
         with (
             patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
             patch("tools.skills_tool.SKILLS_DIR", tmp_path / "skills"),
+            # Skill-enumeration tests are isolated from plugin-registered
+            # commands (bundled plugins are always discovered).
+            patch("hermes_cli.plugins.get_plugin_commands", return_value={}),
         ):
             (tmp_path / "skills").mkdir(exist_ok=True)
             menu, hidden = telegram_menu_commands(max_commands=100)
@@ -1313,6 +1317,9 @@ class TestTelegramMenuCommands:
         with (
             patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
             patch("tools.skills_tool.SKILLS_DIR", tmp_path / "skills"),
+            # Skill-enumeration tests are isolated from plugin-registered
+            # commands (bundled plugins are always discovered).
+            patch("hermes_cli.plugins.get_plugin_commands", return_value={}),
         ):
             (tmp_path / "skills").mkdir(exist_ok=True)
             menu, _ = telegram_menu_commands(max_commands=100)
@@ -1346,6 +1353,9 @@ class TestTelegramMenuCommands:
         with (
             patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
             patch("tools.skills_tool.SKILLS_DIR", tmp_path / "skills"),
+            # Skill-enumeration tests are isolated from plugin-registered
+            # commands (bundled plugins are always discovered).
+            patch("hermes_cli.plugins.get_plugin_commands", return_value={}),
         ):
             (tmp_path / "skills").mkdir(exist_ok=True)
             menu, _ = telegram_menu_commands(max_commands=100)
@@ -1402,6 +1412,9 @@ class TestDiscordSkillCommands:
         with (
             patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
             patch("tools.skills_tool.SKILLS_DIR", tmp_path / "skills"),
+            # Skill-enumeration tests are isolated from plugin-registered
+            # commands (bundled plugins are always discovered).
+            patch("hermes_cli.plugins.get_plugin_commands", return_value={}),
         ):
             entries, hidden = discord_skill_commands(
                 max_slots=50, reserved_names=set(),
@@ -1434,6 +1447,9 @@ class TestDiscordSkillCommands:
         with (
             patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
             patch("tools.skills_tool.SKILLS_DIR", tmp_path / "skills"),
+            # Skill-enumeration tests are isolated from plugin-registered
+            # commands (bundled plugins are always discovered).
+            patch("hermes_cli.plugins.get_plugin_commands", return_value={}),
         ):
             entries, _ = discord_skill_commands(
                 max_slots=50, reserved_names=set(),
@@ -1460,6 +1476,9 @@ class TestDiscordSkillCommands:
         with (
             patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
             patch("tools.skills_tool.SKILLS_DIR", tmp_path / "skills"),
+            # Skill-enumeration tests are isolated from plugin-registered
+            # commands (bundled plugins are always discovered).
+            patch("hermes_cli.plugins.get_plugin_commands", return_value={}),
         ):
             entries, hidden = discord_skill_commands(
                 max_slots=5, reserved_names=set(),
@@ -1500,6 +1519,9 @@ class TestDiscordSkillCommands:
         with (
             patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
             patch("tools.skills_tool.SKILLS_DIR", tmp_path / "skills"),
+            # Skill-enumeration tests are isolated from plugin-registered
+            # commands (bundled plugins are always discovered).
+            patch("hermes_cli.plugins.get_plugin_commands", return_value={}),
         ):
             entries, _ = discord_skill_commands(
                 max_slots=50, reserved_names=set(),
@@ -1527,6 +1549,9 @@ class TestDiscordSkillCommands:
         with (
             patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
             patch("tools.skills_tool.SKILLS_DIR", tmp_path / "skills"),
+            # Skill-enumeration tests are isolated from plugin-registered
+            # commands (bundled plugins are always discovered).
+            patch("hermes_cli.plugins.get_plugin_commands", return_value={}),
         ):
             entries, _ = discord_skill_commands(
                 max_slots=50, reserved_names={"status"},
@@ -1554,6 +1579,9 @@ class TestDiscordSkillCommands:
         with (
             patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
             patch("tools.skills_tool.SKILLS_DIR", tmp_path / "skills"),
+            # Skill-enumeration tests are isolated from plugin-registered
+            # commands (bundled plugins are always discovered).
+            patch("hermes_cli.plugins.get_plugin_commands", return_value={}),
         ):
             entries, _ = discord_skill_commands(
                 max_slots=50, reserved_names=set(),
@@ -1581,6 +1609,9 @@ class TestDiscordSkillCommands:
         with (
             patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
             patch("tools.skills_tool.SKILLS_DIR", tmp_path / "skills"),
+            # Skill-enumeration tests are isolated from plugin-registered
+            # commands (bundled plugins are always discovered).
+            patch("hermes_cli.plugins.get_plugin_commands", return_value={}),
         ):
             entries, _ = discord_skill_commands(
                 max_slots=50, reserved_names=set(),
@@ -1637,6 +1668,9 @@ class TestDiscordSkillCommandsByCategory:
         with (
             patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
             patch("tools.skills_tool.SKILLS_DIR", tmp_path / "skills"),
+            # Skill-enumeration tests are isolated from plugin-registered
+            # commands (bundled plugins are always discovered).
+            patch("hermes_cli.plugins.get_plugin_commands", return_value={}),
         ):
             categories, uncategorized, hidden = discord_skill_commands_by_category(
                 reserved_names=set(),
@@ -1668,6 +1702,9 @@ class TestDiscordSkillCommandsByCategory:
         with (
             patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
             patch("tools.skills_tool.SKILLS_DIR", tmp_path / "skills"),
+            # Skill-enumeration tests are isolated from plugin-registered
+            # commands (bundled plugins are always discovered).
+            patch("hermes_cli.plugins.get_plugin_commands", return_value={}),
         ):
             categories, uncategorized, hidden = discord_skill_commands_by_category(
                 reserved_names=set(),
@@ -1696,6 +1733,9 @@ class TestDiscordSkillCommandsByCategory:
         with (
             patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
             patch("tools.skills_tool.SKILLS_DIR", tmp_path / "skills"),
+            # Skill-enumeration tests are isolated from plugin-registered
+            # commands (bundled plugins are always discovered).
+            patch("hermes_cli.plugins.get_plugin_commands", return_value={}),
         ):
             categories, uncategorized, hidden = discord_skill_commands_by_category(
                 reserved_names=set(),
@@ -1730,6 +1770,9 @@ class TestDiscordSkillCommandsByCategory:
         with (
             patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
             patch("tools.skills_tool.SKILLS_DIR", tmp_path / "skills"),
+            # Skill-enumeration tests are isolated from plugin-registered
+            # commands (bundled plugins are always discovered).
+            patch("hermes_cli.plugins.get_plugin_commands", return_value={}),
         ):
             categories, uncategorized, hidden = discord_skill_commands_by_category(
                 reserved_names=set(),
@@ -1777,6 +1820,9 @@ class TestDiscordSkillCommandsByCategory:
         with (
             patch("agent.skill_commands.get_skill_commands", return_value=fake_cmds),
             patch("tools.skills_tool.SKILLS_DIR", tmp_path / "skills"),
+            # Skill-enumeration tests are isolated from plugin-registered
+            # commands (bundled plugins are always discovered).
+            patch("hermes_cli.plugins.get_plugin_commands", return_value={}),
         ):
             categories, uncategorized, hidden = discord_skill_commands_by_category(
                 reserved_names=set(),
@@ -1983,3 +2029,115 @@ class TestPluginCommandEnumeration:
         slack_names = set(slack_subcommand_map())
         assert "status" in tg_names
         assert "status" in slack_names
+
+
+# ---------------------------------------------------------------------------
+# Plugin command platform scoping
+# ---------------------------------------------------------------------------
+
+
+class TestPluginCommandPlatformScope:
+    """Plugin commands may declare ``platforms=[...]`` at registration time.
+
+    A scoped command (e.g. the discord-console plugin's ``/console``) must be
+    enumerated only on its target platforms.  Commands without a ``platforms``
+    entry stay platform-agnostic and appear on every gateway surface.
+    """
+
+    def _patch_plugin_commands(self, monkeypatch, commands):
+        """Monkeypatch hermes_cli.plugins.get_plugin_commands() to a fixed dict."""
+        from hermes_cli import plugins as _plugins_mod
+
+        monkeypatch.setattr(
+            _plugins_mod, "get_plugin_commands", lambda: dict(commands)
+        )
+
+    @staticmethod
+    def _scoped(platforms=("discord",)):
+        return {
+            "console": {
+                "handler": lambda _a: "ok",
+                "description": "Discord console management",
+                "args_hint": "install|update|status|repair",
+                "plugin": "discord-console",
+                "platforms": list(platforms),
+            }
+        }
+
+    def test_scoped_command_excluded_from_telegram_bot_commands(self, monkeypatch):
+        self._patch_plugin_commands(monkeypatch, self._scoped())
+        names = {name for name, _desc in telegram_bot_commands()}
+        assert "console" not in names
+
+    def test_scoped_command_excluded_from_telegram_menu(self, monkeypatch):
+        """The plugin tier of telegram_menu_commands must honor the scope."""
+        self._patch_plugin_commands(monkeypatch, self._scoped())
+        menu, _hidden = telegram_menu_commands()
+        assert "console" not in {name for name, _desc in menu}
+
+    def test_scoped_command_excluded_from_slack_native_slashes(self, monkeypatch):
+        # Lift the 50-slash cap so absence is attributable to scoping, not clamping.
+        from hermes_cli import commands as _commands_mod
+
+        monkeypatch.setattr(_commands_mod, "_SLACK_MAX_SLASH_COMMANDS", 500)
+        self._patch_plugin_commands(monkeypatch, self._scoped())
+        names = {n for n, _d, _h in slack_native_slashes()}
+        assert "console" not in names
+
+    def test_scoped_command_excluded_from_slack_subcommand_map(self, monkeypatch):
+        self._patch_plugin_commands(monkeypatch, self._scoped())
+        assert "console" not in slack_subcommand_map()
+
+    def test_scoped_command_kept_on_target_platform_only(self, monkeypatch):
+        from hermes_cli.commands import _collect_gateway_skill_entries
+
+        self._patch_plugin_commands(monkeypatch, self._scoped())
+        discord_entries, _ = _collect_gateway_skill_entries(
+            platform="discord", max_slots=10, reserved_names=set(),
+        )
+        assert "console" in {n for n, _d, _k in discord_entries}
+        telegram_entries, _ = _collect_gateway_skill_entries(
+            platform="telegram", max_slots=10, reserved_names=set(),
+        )
+        assert "console" not in {n for n, _d, _k in telegram_entries}
+
+    def test_unscoped_command_remains_on_all_surfaces(self, monkeypatch):
+        """No ``platforms`` key = platform-agnostic (backward-compatible)."""
+        from hermes_cli import commands as _commands_mod
+
+        monkeypatch.setattr(_commands_mod, "_SLACK_MAX_SLASH_COMMANDS", 500)
+        self._patch_plugin_commands(monkeypatch, {
+            "metricas": {
+                "handler": lambda _a: "ok",
+                "description": "Metrics",
+                "args_hint": "",
+                "plugin": "metrics-plugin",
+            }
+        })
+        assert "metricas" in {n for n, _d in telegram_bot_commands()}
+        assert "metricas" in {n for n, _d, _h in slack_native_slashes()}
+        assert "metricas" in slack_subcommand_map()
+
+    def test_multi_platform_scope_lists_each_platform(self, monkeypatch):
+        self._patch_plugin_commands(
+            monkeypatch, self._scoped(platforms=("discord", "telegram"))
+        )
+        assert "console" in {n for n, _d in telegram_bot_commands()}
+        assert "console" not in slack_subcommand_map()
+
+    def test_bundled_console_command_is_discord_only(self):
+        """Integration guard: real plugin discovery, no patching.
+
+        Fails if the bundled discord-console plugin ever registers /console
+        without ``platforms=["discord"]``.
+        """
+        import pytest
+
+        from hermes_cli.plugins import get_plugin_commands
+
+        if "console" not in get_plugin_commands():
+            pytest.skip("discord-console plugin not enabled in this environment")
+        assert "console" not in {n for n, _d in telegram_bot_commands()}
+        menu, _hidden = telegram_menu_commands()
+        assert "console" not in {n for n, _d in menu}
+        assert "console" not in slack_subcommand_map()

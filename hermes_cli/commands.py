@@ -463,7 +463,7 @@ def gateway_help_lines() -> list[str]:
     return lines
 
 
-def _iter_plugin_command_entries() -> list[tuple[str, str, str]]:
+def _iter_plugin_command_entries(platform: str | None = None) -> list[tuple[str, str, str]]:
     """Yield (name, description, args_hint) tuples for all plugin slash commands.
 
     Plugin commands are registered via
@@ -472,6 +472,11 @@ def _iter_plugin_command_entries() -> list[tuple[str, str, str]]:
     Telegram command menu, in Slack's ``/hermes`` subcommand mapping, and
     (via :func:`plugins.platforms.discord.adapter._register_slash_commands`) in
     Discord's native slash command picker.
+
+    When *platform* is given (e.g. ``"telegram"``), commands that declared a
+    ``platforms`` scope at registration and do not list that platform are
+    excluded.  Unscoped commands (``platforms=None``) appear on every
+    platform.
 
     Lookup is lazy so importing this module never forces plugin discovery
     (which can trigger filesystem scans and environment-dependent
@@ -489,6 +494,10 @@ def _iter_plugin_command_entries() -> list[tuple[str, str, str]]:
     for name, meta in commands.items():
         if not isinstance(name, str) or not isinstance(meta, dict):
             continue
+        if platform is not None:
+            scope = meta.get("platforms")
+            if scope and platform not in scope:
+                continue
         description = str(meta.get("description") or f"Run /{name}")
         args_hint = str(meta.get("args_hint") or "").strip()
         entries.append((name, description, args_hint))
@@ -520,7 +529,7 @@ def telegram_bot_commands() -> list[tuple[str, str]]:
         tg_name = _sanitize_telegram_name(cmd.name)
         if tg_name:
             result.append((tg_name, cmd.description))
-    for name, description, args_hint in _iter_plugin_command_entries():
+    for name, description, args_hint in _iter_plugin_command_entries(platform="telegram"):
         if _requires_argument(args_hint):
             continue
         tg_name = _sanitize_telegram_name(name)
@@ -707,6 +716,9 @@ def _collect_gateway_skill_entries(
         from hermes_cli.plugins import get_plugin_commands
         plugin_cmds = get_plugin_commands()
         for cmd_name in sorted(plugin_cmds):
+            scope = plugin_cmds[cmd_name].get("platforms")
+            if scope and platform not in scope:
+                continue
             name = sanitize_name(cmd_name) if sanitize_name else cmd_name
             if not name:
                 continue
@@ -1149,7 +1161,7 @@ def slack_native_slashes() -> list[tuple[str, str, str]]:
             _add(alias, f"Alias for /{cmd.name} — {cmd.description}", cmd.args_hint or "")
 
     # Third pass: plugin commands.
-    for name, description, args_hint in _iter_plugin_command_entries():
+    for name, description, args_hint in _iter_plugin_command_entries(platform="slack"):
         _add(name, description, args_hint or "")
 
     return entries
@@ -1199,7 +1211,7 @@ def slack_subcommand_map() -> dict[str, str]:
         mapping[cmd.name] = f"/{cmd.name}"
         for alias in cmd.aliases:
             mapping[alias] = f"/{alias}"
-    for name, _description, _args_hint in _iter_plugin_command_entries():
+    for name, _description, _args_hint in _iter_plugin_command_entries(platform="slack"):
         if name not in mapping:
             mapping[name] = f"/{name}"
     return mapping

@@ -1528,6 +1528,30 @@ class TestPluginCommands:
         assert "mycmd" in mgr._plugin_commands
         assert "/MyCmd " not in mgr._plugin_commands
 
+    def test_register_command_with_platforms_scope(self):
+        """platforms=[...] is stored so gateway enumerators can scope visibility."""
+        mgr = PluginManager()
+        manifest = PluginManifest(name="test-plugin", source="user")
+        ctx = PluginContext(manifest, mgr)
+
+        ctx.register_command(
+            "console",
+            lambda a: a,
+            description="Discord-only command",
+            platforms=["discord"],
+        )
+
+        assert mgr._plugin_commands["console"]["platforms"] == ["discord"]
+
+    def test_register_command_platforms_defaults_to_none(self):
+        """Omitting platforms keeps the command platform-agnostic."""
+        mgr = PluginManager()
+        manifest = PluginManifest(name="test-plugin", source="user")
+        ctx = PluginContext(manifest, mgr)
+
+        ctx.register_command("mycmd", lambda a: a, description="Agnostic")
+        assert mgr._plugin_commands["mycmd"]["platforms"] is None
+
     def test_register_command_empty_name_rejected(self, caplog):
         """Empty name after normalization is rejected with a warning."""
         mgr = PluginManager()
