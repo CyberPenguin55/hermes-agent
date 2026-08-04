@@ -467,3 +467,49 @@ class TestBranchThreadOrchestration:
         out = await runner._handle_branch_thread_command(event)
 
         assert "<#9999>" in out
+
+
+    @pytest.mark.asyncio
+    async def test_orchestration_preserves_original_session_and_security_state(
+        self, tmp_path, monkeypatch
+    ):
+        """Probe 2/3: original session row, key mapping, and per-key security
+        control state must all survive a successful branch."""
+        source = _orch_source()
+        runner, store, adapter = _make_orch_runner(tmp_path, monkeypatch)
+        entry = _seed_original(store, source)
+        old_key = runner._session_key_for_source(source)
+
+        runner._pending_approvals = {old_key: {"cmd": "rm -rf /"}}
+        runner._update_prompt_pending = {old_key: True}
+        runner._pending_skills_reload_notes = {old_key: ["note"]}
+
+        event = MessageEvent(text="/branch-thread my-branch", source=source)
+        await runner._handle_branch_thread_command(event)
+
+        # Original session row: still open, no end marker.
+        row = store._db._conn.execute(
+            "SELECT ended_at, end_reason FROM sessions WHERE id = ?", (entry.session_id,)
+        ).fetchone()
+        assert row["ended_at"] is None and row["end_reason"] is None
+        # Original key mapping unchanged.
+        assert store._entries[old_key].session_id == entry.session_id
+        # Security control state on the old key preserved.
+        assert runner._pending_approvals[old_key] == {"cmd": "rm -rf /"}
+        assert runner._update_prompt_pending[old_key] is True
+        assert runner._pending_skills_reload_notes[old_key] == ["note"]
+
+    @pytest.mark.asyncio
+    async def test_orchestration_bind_failure_never_deletes(self, tmp_path, monkeypatch):
+        """Probe 6: bind failure path must not delete/archive anything remotely."""
+        source = _orch_source()
+        runner, store, adapter = _make_orch_runner(tmp_path, monkeypatch)
+        _seed_original(store, source)
+        store.bind_existing_session = MagicMock(side_effect=RuntimeError("bind boom"))
+        event = MessageEvent(text="/branch-thread x", source=source)
+
+        await runner._handle_branch_thread_command(event)
+
+        called = {c[0].split(".")[0] for c in adapter.mock_calls}
+        assert called == {"create_branch_thread", "post_branch_provenance"}
+        assert not any("delete" in name or "archive" in name for name in called)

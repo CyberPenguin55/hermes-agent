@@ -264,3 +264,73 @@ class TestForkSession:
         assert after == before
         # Parent messages untouched as well.
         assert len(_raw_messages(db, parent_id)) == 5
+
+
+class TestForkConcurrency:
+    def test_fork_snapshot_consistent_under_concurrent_append(self, db, tmp_path):
+        """Probe 7: a concurrent writer on a SECOND connection appending to the
+        parent mid-fork must not leak into the fork — the fork copy is the
+        transaction-start snapshot. Uses a threading barrier (no sleep-racing):
+        the fork's connection proxy pauses inside the write transaction while
+        the second writer spins on the SQLite write lock."""
+        import threading
+
+        parent_id = _make_parent(db)
+        before = _raw_messages(db, parent_id)
+
+        barrier_enter = threading.Barrier(2)
+        barrier_release = threading.Barrier(2)
+
+        class _PausingConn:
+            def __init__(self, real):
+                self._real = real
+
+            def execute(self, sql, parameters=()):
+                probe = sql.strip()
+                if probe.startswith("INSERT INTO messages") and "SELECT" in probe:
+                    barrier_enter.wait(timeout=10)
+                    barrier_release.wait(timeout=10)
+                return self._real.execute(sql, parameters)
+
+            def __getattr__(self, name):
+                return getattr(self._real, name)
+
+        db._conn = _PausingConn(db._conn)
+
+        # Open the second connection BEFORE the fork starts — SessionDB init
+        # runs DDL writes that must not contend with the fork's write lock.
+        db2 = SessionDB(db_path=tmp_path / "test_state.db")
+
+        fork_result = {}
+
+        def _do_fork():
+            fork_result["copied"] = db.fork_session(
+                parent_session_id=parent_id,
+                new_session_id="fork-race",
+                source="discord",
+            )
+
+        t1 = threading.Thread(target=_do_fork)
+        t1.start()
+
+        # Wait until the fork transaction holds the write lock and is paused
+        # at the copy statement, then race an append from a second connection.
+        try:
+            barrier_enter.wait(timeout=10)
+            t2 = threading.Thread(
+                target=lambda: db2.append_message(parent_id, role="user", content="racing")
+            )
+            t2.start()
+            time.sleep(0.4)  # let the second writer spin through lock retries
+            barrier_release.wait(timeout=10)
+            t1.join(timeout=10)
+            t2.join(timeout=10)
+        finally:
+            db2.close()
+
+        assert fork_result["copied"] == 5
+        # Fork holds the transaction-start snapshot (5 rows, no "racing").
+        assert _raw_messages(db, "fork-race") == before
+        # Parent received the racing append after the fork committed.
+        assert len(_raw_messages(db, parent_id)) == 6
+        assert _raw_messages(db, parent_id)[-1][1] == "racing"
