@@ -9,6 +9,7 @@ from __future__ import annotations
 from importlib import import_module
 from typing import Any
 
+from .commands import CommandError, parse_command
 from .console import ActionHandler, ConsoleView
 from .layouts import (
     ActionDef,
@@ -58,6 +59,7 @@ def __getattr__(name: str):
 class _Runtime:
     def __init__(self) -> None:
         self.service: ConsoleService | None = None
+        self._action_handler: Any = None
 
     @staticmethod
     def capability(gateway: Any):
@@ -82,6 +84,7 @@ class _Runtime:
         if self.service is not None:
             await self.service.dispose()
         self.service = ConsoleService(capability)
+        self._action_handler = getattr(capability, "action_handler", None)
         await self.service.restore()
 
     async def command(self, raw_args: str, context: Any) -> str:
@@ -99,12 +102,85 @@ class _Runtime:
             if capability is None or not capability.bot_user_id:
                 return "Discord console capability is unavailable."
             self.service = ConsoleService(capability)
+            self._action_handler = getattr(capability, "action_handler", None)
             await self.service.restore()
         result = await self.service.execute(
             raw_args, guild_id=str(guild_id), current_channel_id=str(channel_id),
             invoker_user_id=str(user_id),
         )
         return result.text
+
+    async def open_interaction(
+        self, interaction: Any, raw_args: str, *, adapter: Any,
+    ) -> object | None:
+        """Show a private, finite-lifetime console for ``/console open``.
+
+        Other subcommands return ``NotImplemented`` so the Discord adapter can
+        route them through the ordinary plugin command path.  Authorization is
+        performed by the adapter's direct-slash wrapper before this method.
+        """
+        try:
+            parsed = parse_command(raw_args)
+        except CommandError:
+            return NotImplemented
+        if parsed.action != "open":
+            return NotImplemented
+
+        async def reject(message: str) -> None:
+            await interaction.response.send_message(message, ephemeral=True)
+
+        if self.service is None:
+            await reject("Discord console capability is unavailable.")
+            return None
+
+        guild_id = getattr(interaction, "guild_id", None)
+        channel_id = (
+            getattr(interaction, "channel_id", None)
+            or getattr(getattr(interaction, "channel", None), "id", None)
+        )
+        if not guild_id or not channel_id:
+            await reject("`/console open` requires a Discord guild channel (not a DM).")
+            return None
+
+        states = self.service.manager.load_state()
+        if set(states) != set(CONSOLE_LAYOUTS):
+            await reject("Console installation is incomplete; run `/console status` or repair it first.")
+            return None
+        if any(str(state.guild_id) != str(guild_id) for state in states.values()):
+            await reject("Console state belongs to a different Discord server.")
+            return None
+
+        console_type = next(
+            (
+                key for key, state in states.items()
+                if str(state.channel_id) == str(channel_id)
+            ),
+            None,
+        )
+        if console_type is None:
+            await reject("This channel is not one of the tracked Console channels.")
+            return None
+
+        channels = {key: str(states[key].channel_id) for key in CONSOLE_LAYOUTS}
+        layout = CONSOLE_LAYOUTS[console_type]
+        body = "\n".join((f"**{layout.title}**", *layout.compact_body_lines))
+        # Ephemeral component tokens are short-lived; unlike the canonical
+        # pinned console this View is intentionally not persistent.
+        view = ConsoleView(
+            console_type,
+            nav_urls={
+                target: f"https://discord.com/channels/{guild_id}/{channels[target]}"
+                for target in CONSOLE_LAYOUTS
+            },
+            handler=self._action_handler,
+            timeout=15 * 60,
+        )
+        await interaction.response.send_message(
+            body,
+            view=view,
+            ephemeral=True,
+        )
+        return None
 
     async def dispose(self) -> None:
         if self.service is not None:
@@ -117,9 +193,10 @@ def register(ctx) -> None:
     ctx.register_command(
         "console",
         runtime.command,
-        description="Install, update, inspect, or repair persistent Discord consoles",
-        args_hint="install|update|status|repair",
+        description="Open or manage persistent Discord consoles",
+        args_hint="open|install|update|status|repair",
         platforms=["discord"],
+        direct_interaction_handler=runtime.open_interaction,
     )
     ctx.register_hook("platform_ready", runtime.startup)
     ctx.register_disposer(runtime.dispose)

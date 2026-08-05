@@ -3906,6 +3906,55 @@ class DiscordAdapter(BasePlatformAdapter):
                 callback=handler,
             )
 
+        def _build_direct_slash_command(
+            _name: str, _description: str, _args_hint: str, _direct_handler,
+        ):
+            """Build a Discord command that calls a plugin's direct interaction handler.
+
+            Auth runs in this wrapper before the handler is invoked.  If the
+            handler returns ``NotImplemented`` the interaction falls through to
+            the ordinary gateway-dispatch path (same as ``_build_auto_slash_command``).
+            """
+            discord_name = _name.lower()[:32]
+            desc = (_description or f"Run /{_name}")[:100]
+            has_args = bool(_args_hint)
+
+            if has_args:
+                def _make_direct_args_handler(__name, __hint, __handler):
+                    @discord.app_commands.describe(args=f"Arguments: {__hint}"[:100])
+                    async def _h(interaction: discord.Interaction, args: str = ""):
+                        if not await self._check_slash_authorization(
+                            interaction, f"/{__name} {args}".strip()
+                        ):
+                            return
+                        result = await __handler(interaction, args, adapter=self)
+                        if result is NotImplemented:
+                            await self._run_simple_slash(
+                                interaction, f"/{__name} {args}".strip()
+                            )
+                    _h.__name__ = f"direct_slash_{__name.replace('-', '_')}"
+                    return _h
+                callback = _make_direct_args_handler(_name, _args_hint, _direct_handler)
+            else:
+                def _make_direct_no_args_handler(__name, __handler):
+                    async def _h(interaction: discord.Interaction):
+                        if not await self._check_slash_authorization(
+                            interaction, f"/{__name}"
+                        ):
+                            return
+                        result = await __handler(interaction, "", adapter=self)
+                        if result is NotImplemented:
+                            await self._run_simple_slash(interaction, f"/{__name}")
+                    _h.__name__ = f"direct_slash_{__name.replace('-', '_')}"
+                    return _h
+                callback = _make_direct_no_args_handler(_name, _direct_handler)
+
+            return discord.app_commands.Command(
+                name=discord_name,
+                description=desc,
+                callback=callback,
+            )
+
         already_registered: set[str] = set()
         # Native commands above are registered first and are the highest
         # priority, so they always survive the 100-command cap. Reserve one
@@ -3958,8 +4007,14 @@ class DiscordAdapter(BasePlatformAdapter):
         # autocomplete UX as for built-in commands. Commands that declared a
         # ``platforms`` scope are only mirrored when "discord" is listed;
         # unscoped commands are platform-agnostic and always mirrored.
+        # If a command carries a ``direct_interaction_handler``, the adapter
+        # calls it directly (with auth pre-checked) instead of routing through
+        # ``_run_simple_slash``; other platforms still use ordinary dispatch.
         try:
             from hermes_cli.commands import _iter_plugin_command_entries
+            from hermes_cli.plugins import get_plugin_commands as _get_plugin_cmds
+
+            _all_plugin_cmds = _get_plugin_cmds()
 
             for plugin_name, plugin_desc, plugin_args_hint in _iter_plugin_command_entries(platform="discord"):
                 discord_name = plugin_name.lower()[:32]
@@ -3968,11 +4023,17 @@ class DiscordAdapter(BasePlatformAdapter):
                 if len(already_registered) >= slot_cap:
                     dropped_over_cap += 1
                     continue
-                auto_cmd = _build_auto_slash_command(
-                    plugin_name,
-                    plugin_desc,
-                    plugin_args_hint,
+                direct_handler = _all_plugin_cmds.get(plugin_name, {}).get(
+                    "direct_interaction_handler"
                 )
+                if direct_handler is not None:
+                    auto_cmd = _build_direct_slash_command(
+                        plugin_name, plugin_desc, plugin_args_hint, direct_handler,
+                    )
+                else:
+                    auto_cmd = _build_auto_slash_command(
+                        plugin_name, plugin_desc, plugin_args_hint,
+                    )
                 try:
                     tree.add_command(auto_cmd)
                     already_registered.add(discord_name)

@@ -7,9 +7,11 @@ from dataclasses import dataclass, field
 from .layouts import CONSOLE_LAYOUTS
 
 HELP = (
-    "Usage: /console install home=<id> hermes_ops=<id> mihoyo_wiki=<id> mac_ops=<id>\n"
+    "Usage: /console open\n"
+    "       /console install home=<id> hermes_ops=<id> mihoyo_wiki=<id> mac_ops=<id>\n"
     "       /console install confirm=<token>\n"
     "       /console update | status | repair [confirm=<token>]\n"
+    "Open shows a private temporary console in the current tracked channel. "
     "Install requires all four channel IDs; run it from one of those channels. "
     "Every mutation first returns an exact checklist and confirmation token."
 )
@@ -34,7 +36,7 @@ def parse_command(raw: str, *, current_channel_id: str | None = None) -> ParsedC
     if not words or words[0].lower() in {"help", "-h", "--help"}:
         return ParsedCommand("help")
     action = words.pop(0).lower()
-    if action not in {"install", "update", "status", "repair"}:
+    if action not in {"install", "update", "status", "repair", "open"}:
         raise CommandError(f"Unknown subcommand {action!r}.\n{HELP}")
 
     values: dict[str, str] = {}
@@ -68,8 +70,8 @@ def parse_command(raw: str, *, current_channel_id: str | None = None) -> ParsedC
             raise CommandError("Run install from one of the four explicitly mapped channels")
     elif values:
         raise CommandError(f"{action} does not accept channel mappings")
-    if action == "status" and confirmation:
-        raise CommandError("status is read-only and does not accept confirmation")
+    if action in {"status", "open"} and confirmation:
+        raise CommandError(f"{action} is read-only and does not accept confirmation")
     return ParsedCommand(action, values, confirmation)
 
 

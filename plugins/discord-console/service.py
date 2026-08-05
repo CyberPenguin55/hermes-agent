@@ -202,6 +202,11 @@ class ConsoleService:
             parsed = parse_command(raw, current_channel_id=current_channel_id)
             if parsed.action == "help":
                 return CommandResult(HELP)
+            if parsed.action == "open":
+                return CommandResult(
+                    "Use the Discord slash command `/console open` to show a private temporary console.",
+                    ok=False,
+                )
             if parsed.action == "status":
                 return await self.status(str(guild_id))
             return await self._execute_mutation(

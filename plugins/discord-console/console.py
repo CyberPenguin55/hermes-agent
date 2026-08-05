@@ -97,8 +97,9 @@ class ConsoleView(discord.ui.View):
         *,
         nav_urls: Mapping[str, str],
         handler: Optional[ActionHandler] = None,
+        timeout: float | None = None,
     ) -> None:
-        super().__init__(timeout=None)
+        super().__init__(timeout=timeout)
         try:
             layout = CONSOLE_LAYOUTS[console_type]
         except KeyError as exc:
