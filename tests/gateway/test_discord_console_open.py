@@ -348,11 +348,13 @@ async def test_discord_direct_handler_notimplemented_falls_through():
     )
     await cmd.callback(fake_interaction, args="install home=10")
 
-    adapter._run_simple_slash.assert_awaited_once()
+    adapter._run_simple_slash.assert_awaited_once_with(
+        fake_interaction,
+        "/fallthrough install home=10",
+        authorization_checked=True,
+    )
+    adapter._check_slash_authorization.assert_awaited_once()
 
-
-# ---------------------------------------------------------------------------
-# Part 3: commands.py — parse_command accepts "open"
 # ---------------------------------------------------------------------------
 
 _commands_mod = importlib.import_module("plugins.discord-console.commands")

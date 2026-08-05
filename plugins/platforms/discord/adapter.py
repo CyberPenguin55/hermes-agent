@@ -3631,6 +3631,8 @@ class DiscordAdapter(BasePlatformAdapter):
         interaction: discord.Interaction,
         command_text: str,
         followup_msg: str | None = None,
+        *,
+        authorization_checked: bool = False,
     ) -> bool:
         """Common handler for simple slash commands that dispatch a command string.
 
@@ -3658,8 +3660,13 @@ class DiscordAdapter(BasePlatformAdapter):
             pass  # logging must never block command dispatch
 
         # Auth gate — must run before defer() so an ephemeral rejection can
-        # be delivered on the still-unresponded interaction.
-        if not await self._check_slash_authorization(interaction, command_text):
+        # be delivered on the still-unresponded interaction.  A direct plugin
+        # wrapper may pass ``authorization_checked`` only after completing this
+        # same gate itself; the keyword-only flag prevents accidental positional
+        # bypasses at existing call sites.
+        if not authorization_checked and not await self._check_slash_authorization(
+            interaction, command_text
+        ):
             return False
 
         await interaction.response.defer(ephemeral=True)
@@ -3930,7 +3937,9 @@ class DiscordAdapter(BasePlatformAdapter):
                         result = await __handler(interaction, args, adapter=self)
                         if result is NotImplemented:
                             await self._run_simple_slash(
-                                interaction, f"/{__name} {args}".strip()
+                                interaction,
+                                f"/{__name} {args}".strip(),
+                                authorization_checked=True,
                             )
                     _h.__name__ = f"direct_slash_{__name.replace('-', '_')}"
                     return _h
@@ -3944,7 +3953,11 @@ class DiscordAdapter(BasePlatformAdapter):
                             return
                         result = await __handler(interaction, "", adapter=self)
                         if result is NotImplemented:
-                            await self._run_simple_slash(interaction, f"/{__name}")
+                            await self._run_simple_slash(
+                                interaction,
+                                f"/{__name}",
+                                authorization_checked=True,
+                            )
                     _h.__name__ = f"direct_slash_{__name.replace('-', '_')}"
                     return _h
                 callback = _make_direct_no_args_handler(_name, _direct_handler)
