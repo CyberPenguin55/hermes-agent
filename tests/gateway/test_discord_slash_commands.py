@@ -529,6 +529,7 @@ def test_build_slash_event_uses_group_context_for_channels(adapter):
     interaction = SimpleNamespace(
         channel=_FakeTextChannel(channel_id=123, name="general"),
         channel_id=123,
+        guild_id=777,
         user=SimpleNamespace(display_name="Jezza", id=42),
     )
 
@@ -537,6 +538,7 @@ def test_build_slash_event_uses_group_context_for_channels(adapter):
     assert event.source.chat_id == "123"
     assert event.source.chat_type == "group"
     assert event.source.thread_id is None
+    assert event.source.guild_id == "777"
     assert "TestGuild / #general" == event.source.chat_name
 
 
