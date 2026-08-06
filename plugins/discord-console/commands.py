@@ -67,7 +67,7 @@ def parse_command(raw: str, *, current_channel_id: str | None = None) -> ParsedC
             and current_channel_id is not None
             and str(current_channel_id) not in values.values()
         ):
-            raise CommandError("Run install from one of the four explicitly mapped channels")
+            raise CommandError("Run install from one of the explicitly mapped channels")
     elif values:
         raise CommandError(f"{action} does not accept channel mappings")
     if action in {"status", "open"} and confirmation:

@@ -257,7 +257,7 @@ class ConsoleService:
         else:
             if set(states) != set(CONSOLE_LAYOUTS):
                 return CommandResult(
-                    f"{parsed.action} requires four tracked consoles; run /console install first.",
+                    f"{parsed.action} requires all tracked consoles; run /console install first.",
                     ok=False,
                 )
             channels = {key: states[key].channel_id for key in CONSOLE_LAYOUTS}

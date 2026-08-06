@@ -1,4 +1,4 @@
-"""Static layout definitions for the four Discord console surfaces."""
+"""Static layout definitions for the Discord console surfaces."""
 
 from __future__ import annotations
 
