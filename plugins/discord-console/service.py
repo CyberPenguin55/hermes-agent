@@ -55,6 +55,7 @@ _LABELS = {
     "hermes_ops": "Hermes 运维",
     "mihoyo_wiki": "mihoyo-wiki",
     "mac_ops": "Mac 运维",
+    "project_dev": "项目开发",
 }
 
 _CONFIRMATION_ERROR = "Invalid, expired, or mismatched confirmation token"

@@ -19,20 +19,23 @@ NAV_URLS = {
     "hermes_ops": "https://discord.com/channels/1/20",
     "mihoyo_wiki": "https://discord.com/channels/1/30",
     "mac_ops": "https://discord.com/channels/1/40",
+    "project_dev": "https://discord.com/channels/1/50",
 }
 
 EXPECTED_NAV = {
-    "home": ("Hermes 运维", "mihoyo-wiki", "Mac 运维"),
-    "hermes_ops": ("Home", "mihoyo-wiki", "Mac 运维"),
-    "mihoyo_wiki": ("Home", "Hermes 运维", "Mac 运维"),
-    "mac_ops": ("Home", "Hermes 运维", "mihoyo-wiki"),
+    "home": ("Hermes 运维", "mihoyo-wiki", "Mac 运维", "项目开发"),
+    "hermes_ops": ("Home", "mihoyo-wiki", "Mac 运维", "项目开发"),
+    "mihoyo_wiki": ("Home", "Hermes 运维", "Mac 运维", "项目开发"),
+    "mac_ops": ("Home", "Hermes 运维", "mihoyo-wiki", "项目开发"),
+    "project_dev": ("Home", "Hermes 运维", "mihoyo-wiki", "Mac 运维"),
 }
 EXPECTED_COMMON = ("模型", "用量", "状态", "任务", "停止")
 EXPECTED_CHANNEL = {
-    "home": ("新会话", "历史会话", "后台任务"),
+    "home": ("新会话", "分支 Thread", "历史会话", "后台任务"),
     "hermes_ops": ("新 Thread", "平台状态", "诊断", "重启"),
     "mihoyo_wiki": ("新 Thread", "分支 Thread", "后台任务", "追加队列", "调整方向"),
     "mac_ops": ("新 Thread", "后台检查", "重试", "追加队列", "调整方向"),
+    "project_dev": ("新 Thread", "分支 Thread", "后台任务", "追加队列", "调整方向"),
 }
 EXPECTED_MORE = {
     "会话与历史": ("new", "sessions", "resume", "title", "retry", "undo", "compress"),
@@ -216,7 +219,7 @@ def test_new_thread_actions_preserve_discord_native_thread_semantics():
             for action in layout.channel_actions
             if action.action == "new-thread"
         ]
-        assert len(new_thread_actions) == 3
+        assert len(new_thread_actions) == 4
         assert all(action.command is None for action in new_thread_actions)
         assert all(action.action == "new-thread" for action in new_thread_actions)
 

@@ -90,16 +90,17 @@ def _layout(
 CONSOLE_LAYOUTS = {
     "home": _layout(
         "home", "Home",
-        (NavLink("Hermes 运维", "hermes_ops"), NavLink("mihoyo-wiki", "mihoyo_wiki"), NavLink("Mac 运维", "mac_ops")),
+        (NavLink("Hermes 运维", "hermes_ops"), NavLink("mihoyo-wiki", "mihoyo_wiki"), NavLink("Mac 运维", "mac_ops"), NavLink("项目开发", "project_dev")),
         (
             ActionDef("新会话", "new", "/new", "开新对话并要求二次确认。"),
+            ActionDef("分支 Thread", "branch-thread", None, "从当前会话分出带完整历史的新 Thread。"),
             ActionDef("历史会话", "sessions", "/sessions", "浏览可恢复的旧 session。"),
             ActionDef("后台任务", "background", "/background", "并行执行另一项工作。"),
         ),
     ),
     "hermes_ops": _layout(
         "hermes_ops", "Hermes 运维",
-        (NavLink("Home", "home"), NavLink("mihoyo-wiki", "mihoyo_wiki"), NavLink("Mac 运维", "mac_ops")),
+        (NavLink("Home", "home"), NavLink("mihoyo-wiki", "mihoyo_wiki"), NavLink("Mac 运维", "mac_ops"), NavLink("项目开发", "project_dev")),
         (
             ActionDef("新 Thread", "new-thread", None, "为新工作开启一个 Thread。"),
             ActionDef("平台状态", "platform", "/platform", "查看 Gateway 平台连接状态。"),
@@ -109,7 +110,7 @@ CONSOLE_LAYOUTS = {
     ),
     "mihoyo_wiki": _layout(
         "mihoyo_wiki", "mihoyo-wiki",
-        (NavLink("Home", "home"), NavLink("Hermes 运维", "hermes_ops"), NavLink("Mac 运维", "mac_ops")),
+        (NavLink("Home", "home"), NavLink("Hermes 运维", "hermes_ops"), NavLink("Mac 运维", "mac_ops"), NavLink("项目开发", "project_dev")),
         (
             ActionDef("新 Thread", "new-thread", None, "为新工作开启一个 Thread。"),
             ActionDef("分支 Thread", "branch-thread", None, "从当前会话分出带完整历史的新 Thread。"),
@@ -120,11 +121,22 @@ CONSOLE_LAYOUTS = {
     ),
     "mac_ops": _layout(
         "mac_ops", "Mac 运维",
-        (NavLink("Home", "home"), NavLink("Hermes 运维", "hermes_ops"), NavLink("mihoyo-wiki", "mihoyo_wiki")),
+        (NavLink("Home", "home"), NavLink("Hermes 运维", "hermes_ops"), NavLink("mihoyo-wiki", "mihoyo_wiki"), NavLink("项目开发", "project_dev")),
         (
             ActionDef("新 Thread", "new-thread", None, "为新工作开启一个 Thread。"),
             ActionDef("后台检查", "background-check", "/background", "在后台并行执行系统检查。"),
             ActionDef("重试", "retry", "/retry", "重试上一项失败的工作。"),
+            ActionDef("追加队列", "queue", "/queue", "通过输入窗口向当前运行追加工作。"),
+            ActionDef("调整方向", "steer", "/steer", "通过输入窗口调整当前运行方向。"),
+        ),
+    ),
+    "project_dev": _layout(
+        "project_dev", "项目开发",
+        (NavLink("Home", "home"), NavLink("Hermes 运维", "hermes_ops"), NavLink("mihoyo-wiki", "mihoyo_wiki"), NavLink("Mac 运维", "mac_ops")),
+        (
+            ActionDef("新 Thread", "new-thread", None, "为新工作开启一个 Thread。"),
+            ActionDef("分支 Thread", "branch-thread", None, "从当前会话分出带完整历史的新 Thread。"),
+            ActionDef("后台任务", "background", "/background", "通过输入窗口并行执行另一项工作。"),
             ActionDef("追加队列", "queue", "/queue", "通过输入窗口向当前运行追加工作。"),
             ActionDef("调整方向", "steer", "/steer", "通过输入窗口调整当前运行方向。"),
         ),

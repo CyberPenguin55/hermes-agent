@@ -8,11 +8,11 @@ from .layouts import CONSOLE_LAYOUTS
 
 HELP = (
     "Usage: /console open\n"
-    "       /console install home=<id> hermes_ops=<id> mihoyo_wiki=<id> mac_ops=<id>\n"
+    "       /console install home=<id> hermes_ops=<id> mihoyo_wiki=<id> mac_ops=<id> project_dev=<id>\n"
     "       /console install confirm=<token>\n"
     "       /console update | status | repair [confirm=<token>]\n"
     "Open shows a private temporary console in the current tracked channel. "
-    "Install requires all four channel IDs; run it from one of those channels. "
+    "Install requires all configured channel IDs; run it from one of those channels. "
     "Every mutation first returns an exact checklist and confirmation token."
 )
 
@@ -59,7 +59,7 @@ def parse_command(raw: str, *, current_channel_id: str | None = None) -> ParsedC
     if action == "install":
         missing = set(CONSOLE_LAYOUTS) - set(values)
         if missing and not (confirmation and not values):
-            raise CommandError("Install requires all four mappings: " + ", ".join(sorted(missing)))
+            raise CommandError("Install requires every mapping: " + ", ".join(sorted(missing)))
         if len(set(values.values())) != len(values):
             raise CommandError("Each console type must map to a distinct channel")
         if (

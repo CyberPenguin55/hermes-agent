@@ -120,7 +120,7 @@ def service(tmp_path):
 
 
 def args(token=None):
-    base = "home=10 hermes_ops=20 mihoyo_wiki=30 mac_ops=40"
+    base = "home=10 hermes_ops=20 mihoyo_wiki=30 mac_ops=40 project_dev=50"
     return base if token is None else f"{base} confirm={token}"
 
 
@@ -132,10 +132,10 @@ async def test_install_requires_exact_checklist_confirmation_then_creates_pins_a
     assert not fake.created and not svc.manager.state_path.exists()
 
     result = await svc.execute("install " + args(plan.token), guild_id="7", current_channel_id="10")
-    assert result.ok and len(fake.created) == len(fake.pinned) == 4
+    assert result.ok and len(fake.created) == len(fake.pinned) == 5
     state = svc.manager.load_state()
     assert set(state) == set(TARGETS)
-    assert {state[k].channel_id for k in state} == {"10", "20", "30", "40"}
+    assert {state[k].channel_id for k in state} == {"10", "20", "30", "40", "50"}
 
 
 @pytest.mark.asyncio
@@ -154,7 +154,7 @@ async def test_install_plan_printed_command_is_directly_executable_without_repea
     )
 
     assert result.ok
-    assert len(fake.created) == 4
+    assert len(fake.created) == len(TARGETS)
 
 
 @pytest.mark.asyncio
@@ -166,7 +166,7 @@ async def test_install_reuses_existing_tracked_messages_without_create(service):
     plan2 = await svc.execute("install " + args(), guild_id="7", current_channel_id="10")
     result = await svc.execute("install " + args(plan2.token), guild_id="7", current_channel_id="10")
     assert result.ok and len(fake.created) == count
-    assert len(fake.edited) == 4
+    assert len(fake.edited) == len(TARGETS)
 
 
 @pytest.mark.asyncio
@@ -201,20 +201,21 @@ async def test_repair_created_pin_failure_is_retried_by_repair_without_duplicate
     await svc.execute("install " + args(plan.token), guild_id="7", current_channel_id="10")
     old = svc.manager.load_state()["home"]
     del fake.messages[(old.channel_id, old.message_id)]
-    fake.fail_pin.add("104")
+    replacement_id = str(len(TARGETS) + 100)
+    fake.fail_pin.add(replacement_id)
 
     repair_plan = await svc.execute("repair", guild_id="7", current_channel_id="10")
     first = await svc.execute(f"repair confirm={repair_plan.token}", guild_id="7", current_channel_id="10")
-    assert not first.ok and len(fake.created) == 5
+    assert not first.ok and len(fake.created) == len(TARGETS) + 1
     replacement = svc.manager.load_state()["home"]
-    assert replacement.message_id == "104"
+    assert replacement.message_id == replacement_id
     status = await svc.execute("status", guild_id="7", current_channel_id="10")
     assert not status.ok and "pin=pending" in status.text
 
     fake.fail_pin.clear()
     repair_plan = await svc.execute("repair", guild_id="7", current_channel_id="10")
     retry = await svc.execute(f"repair confirm={repair_plan.token}", guild_id="7", current_channel_id="10")
-    assert retry.ok and len(fake.created) == 5
+    assert retry.ok and len(fake.created) == len(TARGETS) + 1
     assert fake.messages[(replacement.channel_id, replacement.message_id)].pinned
 
 
@@ -272,7 +273,7 @@ async def test_update_status_repair_wrong_author_and_partial_failure(service):
     update = await svc.execute(f"update confirm={update_plan.token}", guild_id="7", current_channel_id="10")
     assert "home: stale/missing" in update.text
     assert "hermes_ops: failed/wrong-author" in update.text
-    assert not fake.created[4:]
+    assert not fake.created[len(TARGETS):]
 
     repair_plan = await svc.execute("repair", guild_id="7", current_channel_id="10")
     repair = await svc.execute(f"repair confirm={repair_plan.token}", guild_id="7", current_channel_id="10")
@@ -294,7 +295,7 @@ async def test_repair_rebuilds_only_missing_and_startup_registers_existing_witho
 
     recovered = await svc.restore()
     assert recovered["mihoyo_wiki"].status == "stale"
-    assert len(fake.views) == 3 and len(fake.created) == created
+    assert len(fake.views) == len(TARGETS) - 1 and len(fake.created) == created
 
     repair_plan = await svc.execute("repair", guild_id="7", current_channel_id="10")
     repaired = await svc.execute(f"repair confirm={repair_plan.token}", guild_id="7", current_channel_id="10")
@@ -303,7 +304,7 @@ async def test_repair_rebuilds_only_missing_and_startup_registers_existing_witho
 
     await svc.dispose()
     await svc.dispose()
-    assert len(fake.unregistered) == 3
+    assert len(fake.unregistered) == len(TARGETS) - 1
 
 
 def test_parser_help_invalid_and_current_channel_requirement():
@@ -389,7 +390,7 @@ async def test_install_mapping_change_fails_closed_without_edit_or_state_change(
     await svc.execute("install " + args(plan.token), guild_id="7", current_channel_id="10", invoker_user_id="alice")
     before = svc.manager.state_path.read_bytes()
     edited = len(fake.edited)
-    changed = "home=11 hermes_ops=20 mihoyo_wiki=30 mac_ops=40"
+    changed = "home=11 hermes_ops=20 mihoyo_wiki=30 mac_ops=40 project_dev=50"
     plan = await svc.execute("install " + changed, guild_id="7", current_channel_id="11", invoker_user_id="alice")
     result = await svc.execute(f"install {changed} confirm={plan.token}", guild_id="7", current_channel_id="11", invoker_user_id="alice")
     assert not result.ok and "home: failed/channel-mismatch" in result.text
@@ -412,6 +413,8 @@ async def test_restore_reconciles_owned_then_registers_only_successes_with_item_
     fake.fail_fetch.add((fetch_failed.channel_id, fetch_failed.message_id))
     registration_failed = state["mac_ops"]
     fake.fail_register.add(registration_failed.message_id)
+    project_registration_failed = state["project_dev"]
+    fake.fail_register.add(project_registration_failed.message_id)
     created = len(fake.created)
 
     results = await svc.restore()
@@ -420,7 +423,9 @@ async def test_restore_reconciles_owned_then_registers_only_successes_with_item_
     assert results["mihoyo_wiki"].reason == "fetch-failed"
     assert results["mac_ops"].reason == "registration-failed"
     assert not fake.views and len(fake.created) == created
-    assert [message_id for message_id, _ in fake.edited] == [registration_failed.message_id]
+    assert {message_id for message_id, _ in fake.edited} == {
+        registration_failed.message_id, project_registration_failed.message_id,
+    }
 
 
 @pytest.mark.asyncio
@@ -540,7 +545,7 @@ async def test_quoted_confirmation_executes_normally(service, quoted):
     )
 
     assert result.ok
-    assert len(fake.created) == 4
+    assert len(fake.created) == len(TARGETS)
 
 
 @pytest.mark.asyncio
@@ -739,7 +744,7 @@ async def test_concurrent_confirmed_installs_are_serialized_without_duplicate_cr
         svc.execute("install " + args(two.token), guild_id="7", current_channel_id="10", invoker_user_id="two"),
     )
     assert all(result.ok for result in results)
-    assert len(fake.created) == 4
+    assert len(fake.created) == len(TARGETS)
 
 
 @pytest.mark.asyncio
@@ -756,7 +761,7 @@ async def test_concurrent_confirmed_repairs_are_serialized_without_duplicate_cre
         svc.execute(f"repair confirm={two.token}", guild_id="7", current_channel_id="10", invoker_user_id="two"),
     )
     assert all(result.ok for result in results)
-    assert len(fake.created) == 5
+    assert len(fake.created) == len(TARGETS) + 1
 
 
 @pytest.mark.asyncio
@@ -776,12 +781,12 @@ async def test_state_write_failure_is_explicit_and_restart_finds_and_reuses_mess
     plan = await svc.execute("install " + args(), guild_id="7", current_channel_id="10")
     first = await svc.execute("install " + args(plan.token), guild_id="7", current_channel_id="10")
     assert not first.ok and "failed/state-write" in first.text
-    assert len(fake.created) == 4 and not state_path.exists()
+    assert len(fake.created) == len(TARGETS) and not state_path.exists()
     restarted = ConsoleService(fake, state_path=state_path)
     plan = await restarted.execute("install " + args(), guild_id="7", current_channel_id="10")
     retry = await restarted.execute("install " + args(plan.token), guild_id="7", current_channel_id="10")
-    assert retry.ok and len(fake.created) == 4
-    assert len(fake.edited) == 4 and set(restarted.manager.load_state()) == set(TARGETS)
+    assert retry.ok and len(fake.created) == len(TARGETS)
+    assert len(fake.edited) == len(TARGETS) and set(restarted.manager.load_state()) == set(TARGETS)
 
 
 @pytest.mark.asyncio

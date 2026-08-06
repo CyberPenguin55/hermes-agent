@@ -434,6 +434,7 @@ _CHANNEL_MAP = {
     "hermes_ops": "20",
     "mihoyo_wiki": "30",
     "mac_ops": "40",
+    "project_dev": "50",
 }
 GUILD_ID = "111"
 
